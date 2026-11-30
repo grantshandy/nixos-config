@@ -1,0 +1,27 @@
+.perses-world-map .leaflet-container {
+  background: #101923;
+  font: inherit;
+  outline: none;
+}
+
+/* Only the default OSM raster tiles are darkened; markers stay vivid. */
+.perses-world-map--dark-tiles .leaflet-tile-pane .leaflet-tile {
+  filter: grayscale(1) invert(1) brightness(0.8) contrast(1.1);
+}
+
+.perses-world-map .leaflet-control-attribution {
+  background: #16222ecc;
+  color: #8aa0b5;
+  font-size: 9px;
+  padding: 0 4px;
+}
+
+.perses-world-map .leaflet-control-attribution a { color: #a8bccf; }
+.perses-world-map .leaflet-bar { border: 1px solid #3a4b5c; }
+.perses-world-map .leaflet-bar a {
+  background: #16222e;
+  color: #d7e0e8;
+  border-bottom-color: #3a4b5c;
+}
+.perses-world-map .leaflet-bar a:hover { background: #1e2d3b; color: #fff; }
+.perses-world-map .leaflet-interactive:focus { outline: none; }

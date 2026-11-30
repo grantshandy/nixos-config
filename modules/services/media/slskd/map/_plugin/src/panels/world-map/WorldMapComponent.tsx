@@ -1,5 +1,6 @@
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import "./WorldMapComponent.css";
 import { ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   WorldMapDetail,
@@ -21,22 +22,6 @@ const DEFAULT_TILE_ATTRIBUTION =
 const DEFAULT_MAX_ZOOM = 19;
 const BACKGROUND = "#101923";
 
-// Leaflet ships a light theme and its own container background, so the parts
-// of it that show through are restated here. Scoped to the panel's own class
-// rather than left global, since Perses renders every panel into one document.
-const STYLES = `
-.perses-world-map .leaflet-container { background: ${BACKGROUND}; font: inherit; outline: none; }
-.perses-world-map .leaflet-control-attribution {
-  background: #16222ecc; color: #8aa0b5; font-size: 9px; padding: 0 4px;
-}
-.perses-world-map .leaflet-control-attribution a { color: #a8bccf; }
-.perses-world-map .leaflet-bar { border: 1px solid #3a4b5c; }
-.perses-world-map .leaflet-bar a {
-  background: #16222e; color: #d7e0e8; border-bottom-color: #3a4b5c;
-}
-.perses-world-map .leaflet-bar a:hover { background: #1e2d3b; color: #fff; }
-.perses-world-map .leaflet-interactive:focus { outline: none; }
-`;
 
 interface Hover {
   point: WorldMapPlottedPoint;
@@ -295,10 +280,10 @@ export function WorldMapComponent({ queryResults, spec }: WorldMapProps): ReactE
   return (
     <div
       ref={frame}
-      className="perses-world-map"
+      className={spec.tileUrl === undefined ? "perses-world-map perses-world-map--dark-tiles" : "perses-world-map"}
       style={{ position: "relative", width: "100%", height: "100%", minHeight: 180, overflow: "hidden", borderRadius: 3 }}
     >
-      <style>{STYLES}</style>
+
       <div ref={container} style={{ position: "absolute", inset: 0 }} />
       {points.length === 0 && (
         <div style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", pointerEvents: "none", color: "#d7e0e8", font: "12px/1.4 system-ui, sans-serif", textShadow: `0 1px 3px ${BACKGROUND}` }}>
