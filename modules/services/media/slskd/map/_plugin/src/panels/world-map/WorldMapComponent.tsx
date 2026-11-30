@@ -13,13 +13,11 @@ import {
 const DEFAULT_COLOR = "#ff9800";
 const BYTE_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
 
-// CARTO's "dark matter" basemap: OpenStreetMap data, served without an API
-// key, and dark enough to sit in a Perses dashboard without fighting it.
-const DEFAULT_TILE_URL = "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png";
-const DEFAULT_TILE_SUBDOMAINS = "abcd";
+// The standard OpenStreetMap tile server does not require an API key.
+// Its public service is subject to the OSM tile usage policy.
+const DEFAULT_TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const DEFAULT_TILE_ATTRIBUTION =
-  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, ' +
-  '&copy; <a href="https://carto.com/attributions">CARTO</a>';
+  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
 const DEFAULT_MAX_ZOOM = 19;
 const BACKGROUND = "#101923";
 
@@ -169,7 +167,7 @@ export function WorldMapComponent({ queryResults, spec }: WorldMapProps): ReactE
 
   const tileUrl = spec.tileUrl ?? DEFAULT_TILE_URL;
   const tileAttribution = spec.tileAttribution ?? DEFAULT_TILE_ATTRIBUTION;
-  const tileSubdomains = spec.tileSubdomains ?? DEFAULT_TILE_SUBDOMAINS;
+  const tileSubdomains = spec.tileSubdomains ?? "abcd";
   const maxZoom = spec.maxZoom ?? DEFAULT_MAX_ZOOM;
 
   // One map for the panel's lifetime: Leaflet owns the DOM inside its
@@ -191,7 +189,8 @@ export function WorldMapComponent({ queryResults, spec }: WorldMapProps): ReactE
     L.tileLayer(tileUrl, {
       attribution: tileAttribution,
       subdomains: tileSubdomains,
-      detectRetina: true,
+      // Avoid requesting extra tiles from the public OSM server on HiDPI screens.
+      detectRetina: false,
       maxZoom,
     }).addTo(instance);
 

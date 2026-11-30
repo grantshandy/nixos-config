@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""Download sapics/ip-location-db and atomically build an indexed SQLite DB."""
+"""Download and atomically install sapics/ip-location-db's IPv4 city MMDB."""
 
 import argparse
-import csv
-import gzip
 import hashlib
-import ipaddress
 import os
-import sqlite3
 import tempfile
 import urllib.request
+
+import maxminddb
 
 
 def download(url: str, destination: str) -> None:
@@ -34,88 +32,33 @@ def main() -> None:
     directory = os.path.dirname(args.database)
     os.makedirs(directory, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=directory) as temporary:
-        archive = os.path.join(temporary, "city.csv.gz")
-        checksum_file = os.path.join(temporary, "city.csv.gz.sha256")
-        candidate = os.path.join(temporary, "locations.sqlite")
-        download(args.url, archive)
+        candidate = os.path.join(temporary, "city.mmdb")
+        checksum_file = os.path.join(temporary, "city.mmdb.sha256")
+        download(args.url, candidate)
         download(args.checksum_url, checksum_file)
 
-        expected = open(checksum_file, encoding="ascii").read().split()[0].lower()
+        with open(checksum_file, encoding="ascii") as source:
+            expected = source.read().split()[0].lower()
         digest = hashlib.sha256()
-        with open(archive, "rb") as source:
+        with open(candidate, "rb") as source:
             while chunk := source.read(1024 * 1024):
                 digest.update(chunk)
         if digest.hexdigest() != expected:
-            raise RuntimeError(
-                "downloaded geolocation database failed its SHA-256 check"
-            )
+            raise RuntimeError("downloaded geolocation database failed its SHA-256 check")
 
-        database = sqlite3.connect(candidate)
-        database.executescript("""
-            PRAGMA journal_mode=OFF;
-            PRAGMA synchronous=OFF;
-            CREATE TABLE location (
-                range_start INTEGER PRIMARY KEY,
-                range_end INTEGER NOT NULL,
-                country TEXT NOT NULL,
-                region TEXT NOT NULL,
-                city TEXT NOT NULL,
-                latitude REAL NOT NULL,
-                longitude REAL NOT NULL
-            ) WITHOUT ROWID;
-            CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
-        """)
-        rows = []
-        with gzip.open(archive, "rt", encoding="utf-8", newline="") as source:
-            for row in csv.reader(source):
-                if len(row) != 10:
-                    continue
-                (
-                    start,
-                    end,
-                    country,
-                    state1,
-                    state2,
-                    city,
-                    _postcode,
-                    latitude,
-                    longitude,
-                    _timezone,
-                ) = row
-                try:
-                    start_number = int(ipaddress.IPv4Address(start))
-                    end_number = int(ipaddress.IPv4Address(end))
-                    lat = float(latitude)
-                    lon = float(longitude)
-                except ValueError:
-                    continue
-                rows.append(
-                    (
-                        start_number,
-                        end_number,
-                        country,
-                        state2 or state1,
-                        city,
-                        lat,
-                        lon,
-                    )
-                )
-                if len(rows) == 10000:
-                    database.executemany(
-                        "INSERT INTO location VALUES (?, ?, ?, ?, ?, ?, ?)", rows
-                    )
-                    rows.clear()
-        if rows:
-            database.executemany(
-                "INSERT INTO location VALUES (?, ?, ?, ?, ?, ?, ?)", rows
-            )
-        database.execute("INSERT INTO metadata VALUES ('sha256', ?)", (expected,))
-        database.execute("INSERT INTO metadata VALUES ('source', ?)", (args.url,))
-        database.commit()
-        database.execute("PRAGMA optimize")
-        database.close()
+        # Reject a damaged or wrong-format release before replacing the live DB.
+        with maxminddb.open_database(candidate) as database:
+            metadata = database.metadata()
+            if metadata.ip_version != 4 or metadata.database_type != "city ipv4":
+                raise RuntimeError("downloaded geolocation database is not an IPv4 city MMDB")
+
         os.chmod(candidate, 0o644)
         os.replace(candidate, args.database)
+
+    # The old SQLite index is no longer needed once the MMDB is in place.
+    legacy_database = os.path.splitext(args.database)[0] + ".sqlite"
+    if os.path.exists(legacy_database):
+        os.unlink(legacy_database)
 
 
 if __name__ == "__main__":

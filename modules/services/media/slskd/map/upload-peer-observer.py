@@ -14,7 +14,7 @@ import json
 import os
 import queue
 import signal
-import sqlite3
+import maxminddb
 import tempfile
 import threading
 import time
@@ -116,23 +116,30 @@ def render_metrics(path: str, state: dict, service: str) -> None:
 class Locator:
     def __init__(self, path: str):
         self.path = path
-        self.mtime = 0.0
+        self.inode = None
         self.database = None
 
     def lookup(self, address: ipaddress.IPv4Address):
-        mtime = os.stat(self.path).st_mtime
-        if self.database is None or mtime != self.mtime:
+        # The updater replaces the MMDB atomically; reopen the mmap when the
+        # file changes so new lookups use the current release.
+        inode = os.stat(self.path).st_ino
+        if self.database is None or inode != self.inode:
+            database = maxminddb.open_database(self.path)
             if self.database is not None:
                 self.database.close()
-            self.database = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)
-            self.mtime = mtime
-        number = int(address)
-        row = self.database.execute(
-            "SELECT range_end, country, region, city, latitude, longitude "
-            "FROM location WHERE range_start <= ? ORDER BY range_start DESC LIMIT 1",
-            (number,),
-        ).fetchone()
-        return row[1:] if row and number <= row[0] else None
+            self.database = database
+            self.inode = inode
+
+        record = self.database.get(str(address))
+        if not record or not isinstance(record.get("latitude"), (int, float)) or not isinstance(record.get("longitude"), (int, float)):
+            return None
+        return (
+            record.get("country_code") or "",
+            record.get("state2") or record.get("state1") or "",
+            record.get("city") or "",
+            record["latitude"],
+            record["longitude"],
+        )
 
 
 def peer_upload(event: dict):

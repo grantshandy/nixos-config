@@ -16,13 +16,14 @@ in {
     ...
   }: let
     ipLocationDatabaseDir = "/var/lib/ip-location-db";
-    ipLocationDatabase = "${ipLocationDatabaseDir}/geolite2-city-ipv4.sqlite";
+    ipLocationDatabase = "${ipLocationDatabaseDir}/geolite2-city-ipv4.mmdb";
     peerObserverStateDir = "/var/lib/slskd-peer-observer";
     peerObserverState = "${peerObserverStateDir}/uploads.json";
     peerObserverMetrics = "${nodeExporterTextfileDir}/slskd-upload-peers.prom";
     peerObserverApi = "http://127.0.0.1:${toString webPort}${service.basePath}";
-    ipLocationUrl = "https://github.com/sapics/ip-location-db/releases/download/latest/geolite2-city-ipv4.csv.gz";
-    ipLocationChecksumUrl = "https://github.com/sapics/ip-location-db/releases/download/checksum/geolite2-city-ipv4.csv.gz.sha256";
+    ipLocationUrl = "https://github.com/sapics/ip-location-db/releases/download/latest/geolite2-city-ipv4.mmdb";
+    ipLocationChecksumUrl = "https://github.com/sapics/ip-location-db/releases/download/checksum/geolite2-city-ipv4.mmdb.sha256";
+    python = pkgs.python314.withPackages (ps: [ps.maxminddb]);
 
     pythonProgram = name: source:
       pkgs.writeTextFile {
@@ -32,7 +33,7 @@ in {
         text =
           lib.replaceStrings
           ["#!/usr/bin/env python3"]
-          ["#!${lib.getExe pkgs.python3}"]
+          ["#!${lib.getExe python}"]
           (builtins.readFile source);
       };
     ipLocationUpdater = pythonProgram "update-ip-location-db" ./ip-location-db-update.py;
@@ -52,13 +53,18 @@ in {
     ];
 
     systemd.services.ip-location-db-update = {
-      description = "Refresh the GeoLite2 city database from sapics/ip-location-db";
+      description = "Refresh the GeoLite2 IPv4 city MMDB from sapics/ip-location-db";
       wantedBy = ["multi-user.target"];
       wants = ["network-online.target"];
       after = ["network-online.target"];
       serviceConfig = {
         Type = "oneshot";
-        ExecStart = "${lib.getExe ipLocationUpdater} --database ${ipLocationDatabase} --url ${ipLocationUrl} --checksum-url ${ipLocationChecksumUrl}";
+        ExecStart = ''
+          ${lib.getExe ipLocationUpdater}    \
+            --database ${ipLocationDatabase} \
+            --url ${ipLocationUrl}           \
+            --checksum-url ${ipLocationChecksumUrl}
+        '';
         StateDirectory = "ip-location-db";
         StateDirectoryMode = "0755";
         UMask = "0022";
@@ -114,7 +120,7 @@ in {
         range, which only decides whether the dot is drawn at all.
 
         Drag to pan and click the map before using the wheel to zoom. The
-        basemap tiles are fetched by the browser from CARTO, so viewing
+        basemap tiles are fetched by the browser from OpenStreetMap, so viewing
         this panel tells them which part of the world is being looked at;
         nothing about the peers themselves leaves the homelab.
       '';
