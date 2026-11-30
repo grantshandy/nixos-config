@@ -10,6 +10,8 @@ export interface WorldMapPoint {
   longitude: number;
   label?: string;
   color?: string;
+  // Dot radius in pixels, now that the map is tiled rather than a fixed-scale
+  // drawing of the world.
   size?: number;
 }
 
@@ -31,6 +33,11 @@ export interface WorldMapQuerySettings {
   decimals?: number;
 }
 
+export interface WorldMapCenter {
+  latitude: number;
+  longitude: number;
+}
+
 export interface WorldMapOptions {
   points?: WorldMapPoint[];
   latitudeLabel?: string;
@@ -39,4 +46,14 @@ export interface WorldMapOptions {
   valueMode?: "timestamp" | "size" | "ignore";
   groupLabel?: string;
   querySettings?: WorldMapQuerySettings[];
+  // Tiles are fetched by the browser, so pointing these at a self-hosted tile
+  // server is all it takes to stop the panel talking to a third party.
+  tileUrl?: string;
+  tileAttribution?: string;
+  tileSubdomains?: string;
+  maxZoom?: number;
+  // Without a center and zoom the panel frames its own points on first load
+  // and then leaves the view alone, so a refresh never undoes a pan.
+  center?: WorldMapCenter;
+  zoom?: number;
 }

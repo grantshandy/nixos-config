@@ -43,7 +43,8 @@
     "react": "^18.0.0",
     "react-dom": "^18.0.0",
     "react-router-dom": "^6.26.0",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "@types/leaflet": "^1.9.12"
   },
   "peerDependencies": {
     "@emotion/react": "^11.7.1",
@@ -89,5 +90,8 @@
         }
       }
     ]
+  },
+  "dependencies": {
+    "leaflet": "^1.9.4"
   }
 }

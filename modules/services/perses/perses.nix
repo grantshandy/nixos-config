@@ -173,10 +173,6 @@ in {
     }: let
       dns = config.identity.homelab.dns;
 
-      pluginArchive = pkgs.symlinkJoin {
-        name = "perses-plugin-archive-with-map";
-        paths = [pkgs.perses.pluginsArchive (pkgs.callPackage ./_map-plugin {})];
-      };
 
       monitoredHosts =
         hosts
@@ -300,10 +296,7 @@ in {
             interval = "1h";
           };
           security.enable_auth = false; # auth handled by authelia
-          plugin = {
-            archive_path = pluginArchive;
-            path = "/run/perses/plugins";
-          };
+          plugin.path = "/run/perses/plugins";
         };
       };
 

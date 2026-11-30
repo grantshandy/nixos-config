@@ -1,7 +1,6 @@
 {
   lib,
   stdenvNoCC,
-  fetchurl,
   fetchPnpmDeps,
   nodejs,
   pnpm,
@@ -22,15 +21,10 @@ stdenvNoCC.mkDerivation (finalAttrs: {
       && !(lib.hasSuffix ".tar.gz" name);
   };
 
-  naturalEarth = fetchurl {
-    url = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_admin_0_countries.geojson";
-    hash = "sha256-aGbId9Ocupw1diCHiDmzNtVp+MZi08+rTLHb4tOcl38=";
-  };
-
   pnpmDeps = fetchPnpmDeps {
     inherit (finalAttrs) pname version src;
     inherit pnpm;
-    hash = "sha256-0jMhii/GQbfJs6powiMOMQwlSeT4+ZThc6G21llbtvw=";
+    hash = "sha256-D/l1fYy1rkH5+mEiPGOl87D0wirfwNIZubkPL64voCU=";
     fetcherVersion = 3;
   };
 
@@ -38,7 +32,6 @@ stdenvNoCC.mkDerivation (finalAttrs: {
 
   buildPhase = ''
     runHook preBuild
-    node scripts/generate-map.mjs "$naturalEarth" src/generated/world-map.ts
     pnpm type-check
     pnpm build
     runHook postBuild
@@ -57,7 +50,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   '';
 
   meta = {
-    description = "SVG world map panel for Perses";
+    description = "OpenStreetMap-based world map panel for Perses";
     license = lib.licenses.asl20;
     platforms = lib.platforms.all;
   };
