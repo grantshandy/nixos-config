@@ -267,9 +267,6 @@ in {
     in {
       services.victoriametrics = {
         enable = true;
-        # Keep this write-heavy database on the internal eMMC. Consumer USB
-        # flash can silently return corrupt file data even while ext4 metadata
-        # remains clean, which makes an affected VictoriaMetrics part fatal.
         retentionPeriod = "30d";
         extraOptions = ["-storage.minFreeDiskSpaceBytes=4GiB"];
         # Bound to all interfaces (not just loopback) so hosts on the tailnet

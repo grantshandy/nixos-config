@@ -25,11 +25,8 @@
   ntfyUrl = "http://${media.host}.ts.${config.fleet.identity.homelab.dns}:${toString ntfyPort}";
   notifyIdleSeconds = 45;
 
-  peerNamespace = "slskd";
-  peerHostInterface = "veth-slskd";
-  peerNamespaceInterface = "eth0";
-  peerHostAddress = "10.204.0.1";
-  peerAddress = "10.204.0.2";
+  # Loopback only: the observer is fed by slskd's webhook from this same host.
+  peerObserverPort = 5031;
 in {
   fleet.services.slskd = {
     host = media.host;
@@ -56,8 +53,9 @@ in {
     ipLocationDatabaseDir = "/var/lib/ip-location-db";
     ipLocationDatabase = "${ipLocationDatabaseDir}/geolite2-city-ipv4.sqlite";
     peerObserverStateDir = "/var/lib/slskd-peer-observer";
-    peerObserverState = "${peerObserverStateDir}/state.json";
-    peerObserverMetrics = "${nodeExporterTextfileDir}/slskd-peer-observer.prom";
+    peerObserverState = "${peerObserverStateDir}/uploads.json";
+    peerObserverMetrics = "${nodeExporterTextfileDir}/slskd-upload-peers.prom";
+    peerObserverApi = "http://127.0.0.1:${toString webPort}${service.basePath}";
     ipLocationUrl = "https://github.com/sapics/ip-location-db/releases/download/latest/geolite2-city-ipv4.csv.gz";
     ipLocationChecksumUrl = "https://github.com/sapics/ip-location-db/releases/download/checksum/geolite2-city-ipv4.csv.gz.sha256";
 
@@ -73,51 +71,7 @@ in {
           (builtins.readFile source);
       };
     ipLocationUpdater = pythonProgram "update-ip-location-db" ./ip-location-db-update.py;
-    peerObserver = pythonProgram "peer-observer" ./peer-observer.py;
-
-    namespaceSetup = pkgs.writeShellApplication {
-      name = "slskd-netns";
-      runtimeInputs = with pkgs; [coreutils gnugrep iproute2 nftables];
-      text = ''
-        case "''${1:-}" in
-          start)
-            if ip netns list | grep -q '^${peerNamespace}\b'; then
-              ip netns delete ${peerNamespace}
-            fi
-            ip link delete ${peerHostInterface} 2>/dev/null || true
-            nft delete table ip slskd_netns 2>/dev/null || true
-
-            ip netns add ${peerNamespace}
-            ip link add ${peerHostInterface} type veth peer name ${peerNamespaceInterface}
-            ip link set ${peerNamespaceInterface} netns ${peerNamespace}
-            ip address add ${peerHostAddress}/30 dev ${peerHostInterface}
-            ip link set ${peerHostInterface} up
-            ip -n ${peerNamespace} link set lo up
-            ip -n ${peerNamespace} address add ${peerAddress}/30 dev ${peerNamespaceInterface}
-            ip -n ${peerNamespace} link set ${peerNamespaceInterface} up
-            ip -n ${peerNamespace} route add default via ${peerHostAddress}
-
-            nft -f - <<'EOF'
-        table ip slskd_netns {
-          chain postrouting {
-            type nat hook postrouting priority srcnat; policy accept;
-            ip saddr ${peerAddress} oifname != "${peerHostInterface}" masquerade
-          }
-        }
-        EOF
-            ;;
-          stop)
-            nft delete table ip slskd_netns 2>/dev/null || true
-            ip netns delete ${peerNamespace} 2>/dev/null || true
-            ip link delete ${peerHostInterface} 2>/dev/null || true
-            ;;
-          *)
-            echo "Usage: slskd-netns {start|stop}" >&2
-            exit 2
-            ;;
-        esac
-      '';
-    };
+    peerObserver = pythonProgram "upload-peer-observer" ./upload-peer-observer.py;
 
     collectLibrarySize = pkgs.writeShellApplication {
       name = "collect-slskd-library-size";
@@ -140,56 +94,6 @@ in {
     users.users.slskd = {
       extraGroups = ["media"];
       home = "/var/lib/slskd";
-    };
-
-    boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
-    networking.firewall = {
-      trustedInterfaces = [peerHostInterface];
-      allowedTCPPorts = [listenPort];
-    };
-
-    systemd.services.slskd-netns = {
-      description = "Network namespace for observable slskd traffic";
-      wantedBy = ["multi-user.target"];
-      before = ["slskd.service" "slskd-web-proxy.service" "slskd-peer-proxy.service"];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        ExecStart = "${lib.getExe namespaceSetup} start";
-        ExecStop = "${lib.getExe namespaceSetup} stop";
-      };
-    };
-
-    systemd.sockets.slskd-web-proxy = {
-      description = "Host-side socket for the slskd web interface";
-      wantedBy = ["sockets.target"];
-      socketConfig.ListenStream = "127.0.0.1:${toString webPort}";
-    };
-
-    systemd.services.slskd-web-proxy = {
-      description = "Proxy the slskd web interface into its network namespace";
-      requires = ["slskd-netns.service" "slskd.service" "slskd-web-proxy.socket"];
-      after = ["slskd-netns.service" "slskd.service" "slskd-web-proxy.socket"];
-      serviceConfig = {
-        ExecStart = "${pkgs.systemd}/lib/systemd/systemd-socket-proxyd ${peerAddress}:${toString webPort}";
-        DynamicUser = true;
-      };
-    };
-
-    systemd.sockets.slskd-peer-proxy = {
-      description = "Public Soulseek listener for slskd";
-      wantedBy = ["sockets.target"];
-      socketConfig.ListenStream = "0.0.0.0:${toString listenPort}";
-    };
-
-    systemd.services.slskd-peer-proxy = {
-      description = "Proxy inbound Soulseek connections into the slskd namespace";
-      requires = ["slskd-netns.service" "slskd.service" "slskd-peer-proxy.socket"];
-      after = ["slskd-netns.service" "slskd.service" "slskd-peer-proxy.socket"];
-      serviceConfig = {
-        ExecStart = "${pkgs.systemd}/lib/systemd/systemd-socket-proxyd ${peerAddress}:${toString listenPort}";
-        DynamicUser = true;
-      };
     };
 
     systemd.services.collect-slskd-library-size = {
@@ -219,6 +123,11 @@ in {
 
     systemd.tmpfiles.rules = [
       "d ${media.slskdDir} 2775 slskd media - -"
+      # Left behind by the conntrack-based observer that exported every peer
+      # slskd connected to; without this the retired series would keep being
+      # scraped from the textfile directory forever.
+      "r ${nodeExporterTextfileDir}/slskd-peer-observer.prom"
+      "r ${peerObserverStateDir}/state.json"
     ];
 
     age.secrets.slskd-environment.file = ../../../../secrets/slskd-environment.age;
@@ -227,25 +136,20 @@ in {
       # Stop slskd if the removable media drive disappears and restart it when
       # the drive is connected again.
       wantedBy = [config.mediaPool.deviceUnit];
-      requires = ["slskd-netns.service"];
-      after = [config.mediaPool.mountUnit "slskd-netns.service"];
-      bindsTo = [config.mediaPool.mountUnit "slskd-netns.service"];
+      after = [config.mediaPool.mountUnit];
+      bindsTo = [config.mediaPool.mountUnit];
       unitConfig.RequiresMountsFor = [
         media.library
         media.downloads
         media.incomplete
       ];
-      serviceConfig = {
-        UMask = "0002";
-        NetworkNamespacePath = "/run/netns/${peerNamespace}";
-        BindReadOnlyPaths = ["/etc/resolv.conf"];
-      };
+      serviceConfig.UMask = "0002";
     };
 
     services.slskd = {
       enable = true;
       environmentFile = config.age.secrets.slskd-environment.path;
-      openFirewall = false;
+      openFirewall = true;
       settings = {
         directories = {
           downloads = media.downloads;
@@ -266,8 +170,14 @@ in {
           };
         };
         soulseek.listen_port = listenPort;
+        integration.webhooks.upload-peer-geo = {
+          on = ["UploadFileComplete"];
+          call.url = "http://127.0.0.1:${toString peerObserverPort}/";
+          timeout = 5000;
+          retry.attempts = 3;
+        };
         web = {
-          ip_address = "0.0.0.0";
+          ip_address = "127.0.0.1";
           port = webPort;
           url_base = service.basePath;
           # The edge is the only entry point and requires an Authelia session.
@@ -302,21 +212,23 @@ in {
       };
     };
 
-    systemd.services.slskd-peer-observer = {
-      description = "Export geographic cells for outbound slskd connections";
+    # Driven by slskd's own upload events rather than by observed traffic: a
+    # Soulseek client talks to far more peers than it ever uploads to
+    # (searches, browses, failed and cancelled transfers), and the map is meant
+    # to show where the library actually went. The username in the event is all
+    # slskd reports, so the observer resolves it to an address through slskd's
+    # API while the peer is still connected and keeps only the cell.
+    systemd.services.slskd-upload-peer-observer = {
+      description = "Export geographic cells for the peers slskd uploads to";
       wantedBy = ["multi-user.target"];
-      requires = ["slskd-netns.service"];
-      after = ["slskd-netns.service" "ip-location-db-update.service"];
-      path = [pkgs.conntrack-tools];
+      after = ["slskd.service" "ip-location-db-update.service"];
       serviceConfig = {
-        ExecStart = "${lib.getExe peerObserver} --source ${peerAddress} --service slskd --database ${ipLocationDatabase} --state ${peerObserverState} --metrics ${peerObserverMetrics}";
+        ExecStart = "${lib.getExe peerObserver} --listen 127.0.0.1:${toString peerObserverPort} --api ${peerObserverApi} --service slskd --database ${ipLocationDatabase} --state ${peerObserverState} --metrics ${peerObserverMetrics}";
         DynamicUser = true;
         StateDirectory = "slskd-peer-observer";
         SupplementaryGroups = ["node-exporter"];
         ReadOnlyPaths = [ipLocationDatabase];
         ReadWritePaths = [nodeExporterTextfileDir];
-        AmbientCapabilities = ["CAP_NET_ADMIN"];
-        CapabilityBoundingSet = ["CAP_NET_ADMIN"];
         Restart = "always";
         RestartSec = "5s";
       };
@@ -741,17 +653,51 @@ in {
         min = 0;
       };
 
-      peer_map = perses.panel {
-        kind = "WorldMap";
-        name = "Peer locations";
-        description = "Outbound Soulseek connections observed during the selected time range. Locations are approximate GeoLite2 city centroids supplied by sapics/ip-location-db.";
-        queries = [
-          (query {
-            expr = "service_peer_geo_last_seen_seconds{${node},service=\"slskd\"}";
-          })
-        ];
-        spec.valueMode = "timestamp";
-      };
+      peer_map = let
+        cell = metric: query {expr = "${metric}{${node},service=\"slskd\"}";};
+      in
+        perses.panel {
+          kind = "WorldMap";
+          name = "Upload destinations";
+          description = ''
+            Peers that finished downloading something from the library during
+            the selected time range -- not every peer slskd spoke to. Locations
+            are approximate GeoLite2 city centroids supplied by
+            sapics/ip-location-db, rounded to half a degree, so one dot is a
+            neighbourhood rather than a peer. The counts a dot reports on hover
+            are all-time totals to that location, not totals for the selected
+            range, which only decides whether the dot is drawn at all.
+          '';
+          # The first query is what places the dots; the rest only annotate
+          # them, joined on the cell the observer derived the coordinates from.
+          queries = [
+            (cell "service_upload_peer_last_seen_seconds")
+            (cell "service_upload_peer_files_total")
+            (cell "service_upload_peer_bytes_total")
+          ];
+          spec = {
+            valueMode = "timestamp";
+            groupLabel = "cell";
+            querySettings = [
+              {
+                queryIndex = 0;
+                name = "Last upload";
+                unit = "timestamp";
+              }
+              {
+                queryIndex = 1;
+                name = "Files";
+                unit = "decimal";
+              }
+              {
+                queryIndex = 2;
+                name = "Sent";
+                unit = "bytes";
+                decimals = 1;
+              }
+            ];
+          };
+        };
 
       upload_volume = timeSeries {
         name = "Uploaded bytes";
@@ -828,7 +774,7 @@ in {
       })
 
       (group {
-        title = "Peer geography";
+        title = "Upload geography";
         items = [
           {
             panel = "peer_map";

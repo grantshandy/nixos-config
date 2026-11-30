@@ -8,6 +8,13 @@ package model
 	size?:      number & >0
 }
 
+#querySettings: {
+	queryIndex: int & >=0
+	name?:      string
+	unit?:      "bytes" | "decimal" | "timestamp"
+	decimals?:  int & >=0
+}
+
 kind: "WorldMap"
 spec: close({
 	points?:         [...#point]
@@ -15,4 +22,6 @@ spec: close({
 	longitudeLabel?: string
 	labelLabel?:     string
 	valueMode?:      "timestamp" | "size" | "ignore"
+	groupLabel?:     string
+	querySettings?:  [...#querySettings]
 })
