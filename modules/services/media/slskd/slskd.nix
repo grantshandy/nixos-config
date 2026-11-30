@@ -221,7 +221,7 @@ in {
       "d ${media.slskdDir} 2775 slskd media - -"
     ];
 
-    age.secrets.slskd-environment.file = ../../../secrets/slskd-environment.age;
+    age.secrets.slskd-environment.file = ../../../../secrets/slskd-environment.age;
 
     systemd.services.slskd = {
       # Stop slskd if the removable media drive disappears and restart it when
