@@ -1,6 +1,70 @@
 # The university's GlobalProtect VPN.
-{
+{lib, ...}: let
+  serviceName = "globalprotect-vpn";
+  stopServiceName = "${serviceName}-stop";
+in {
   fleet.aspects.vpn-globalprotect.tags = ["desktop"];
+
+  flake.modules.nixos.vpn-globalprotect = {pkgs, ...}: let
+    pidFile = "/run/${serviceName}.pid";
+
+    stopVpn = pkgs.writeShellApplication {
+      name = stopServiceName;
+      runtimeInputs = [pkgs.coreutils];
+      text = ''
+        if ! test -r ${pidFile}; then
+          exit 0
+        fi
+
+        pid="$(cat ${pidFile})"
+        case "$pid" in
+          *[!0-9]*|"")
+            rm -f ${pidFile}
+            exit 0
+            ;;
+        esac
+
+        if ! test -r "/proc/$pid/cmdline"; then
+          rm -f ${pidFile}
+          exit 0
+        fi
+
+        command_line="$(tr '\0' ' ' < "/proc/$pid/cmdline")"
+        case "$command_line" in
+          *openconnect*--interface=tun0*) ;;
+          *)
+            echo "Refusing to signal PID $pid: it is not the ${serviceName} OpenConnect process" >&2
+            exit 1
+            ;;
+        esac
+
+        # SIGINT lets OpenConnect run vpnc-script's disconnect path, removing
+        # tun0 along with the routes and DNS configuration it installed.
+        kill -INT "$pid"
+
+        for _ in $(seq 1 100); do
+          if ! kill -0 "$pid" 2>/dev/null; then
+            rm -f ${pidFile}
+            exit 0
+          fi
+          sleep 0.1
+        done
+
+        echo "OpenConnect did not exit within 10 seconds" >&2
+        exit 1
+      '';
+    };
+  in {
+    systemd.services.${stopServiceName} = {
+      description = "Stop the University GlobalProtect VPN cleanly";
+      wantedBy = ["sleep.target"];
+      before = ["sleep.target"];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = lib.getExe stopVpn;
+      };
+    };
+  };
 
   flake.modules.homeManager.vpn-globalprotect = {
     imports = [
@@ -11,7 +75,11 @@
         ...
       }: let
         cfg = config.services.globalprotect-vpn;
-        serviceName = "globalprotect-vpn";
+
+        stopVpn = ''
+          sudo systemctl start --wait ${stopServiceName}.service
+          systemctl --user stop ${serviceName}.service
+        '';
 
         command = pkgs.writeShellApplication {
           name = serviceName;
@@ -22,7 +90,7 @@
                 systemctl --user start ${serviceName}.service
                 ;;
               stop)
-                systemctl --user stop ${serviceName}.service
+                ${stopVpn}
                 ;;
               status)
                 state="$(systemctl --user is-active ${serviceName}.service || true)"
@@ -64,7 +132,7 @@
               if [ "$action" = "Connect" ]; then
                 systemctl --user start ${serviceName}.service
               else
-                systemctl --user stop ${serviceName}.service
+                ${stopVpn}
               fi
             fi
           '';
@@ -103,7 +171,7 @@
             };
 
             Service = {
-              ExecStart = "${lib.getExe pkgs.gp-saml-gui} -P -g --clientos Windows ${lib.escapeShellArg cfg.server} -- --protocol=gp";
+              ExecStart = "${lib.getExe pkgs.gp-saml-gui} -P -g --clientos Windows ${lib.escapeShellArg cfg.server} -- --protocol=gp --interface=tun0 --pid-file=/run/${serviceName}.pid";
               KillMode = "control-group";
             };
           };
