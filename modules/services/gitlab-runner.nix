@@ -952,15 +952,14 @@ in {
         serviceConfig = {
           NetworkNamespacePath = "/run/netns/${namespace}";
           BindReadOnlyPaths = ["${runtimeDir}/resolv.conf:/etc/resolv.conf"];
-          # A stable account is required to access the dedicated Podman socket and
-          # the media-backed runner directories.
+          # A stable account is required to access the dedicated Podman socket.
           DynamicUser = lib.mkForce false;
           User = "gitlab-runner";
           Group = "gitlab-runner";
-          Nice = 10;
-          CPUWeight = 75;
-          IOWeight = 50;
-          OOMScoreAdjust = 500;
+          # Nice = 10;
+          # CPUWeight = 75;
+          # IOWeight = 50;
+          # OOMScoreAdjust = 500;
         };
       };
     }) {
@@ -1071,7 +1070,7 @@ in {
 
       build_io = timeSeries {
         name = "Build I/O";
-        description = "Disk reads above the axis, writes mirrored below it. Builds are mostly write-heavy, into the media pool's build directory.";
+        description = "Disk reads above the axis, writes mirrored below it. Builds are mostly write-heavy, into the runner host's build directory.";
         queries = [
           (query {
             expr = "sum by (host) (rate(node_disk_read_bytes_total{${hosts}}[$__rate_interval]))";

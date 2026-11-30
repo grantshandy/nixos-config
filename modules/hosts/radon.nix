@@ -1,4 +1,4 @@
-# The media and CI server. Holds the bulk storage pool and the fleet's fastest
+# The media server. Holds the bulk storage pool and the fleet's fastest
 # builder, and fronts its own services behind a local reverse proxy.
 let
   proxyPort = 8080;
@@ -6,7 +6,7 @@ let
 in {
   fleet.hosts.radon = {
     system = "x86_64-linux";
-    tags = ["media" "ci"];
+    tags = ["media"];
 
     ssh = {
       enable = true;

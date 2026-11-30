@@ -2,7 +2,7 @@
 {
   fleet.hosts.neon = {
     system = "x86_64-linux";
-    tags = ["lean" "battery"];
+    tags = ["lean" "battery" "ci"];
 
     ssh = {
       enable = true;
@@ -47,6 +47,8 @@
       interfaces.enp3s0f3u2c2.useDHCP = true;
       wireless.enable = false;
     };
+
+    powerManagement.cpuFreqGovernor = "schedutil";
 
     # Lenovo conservation mode limits charging while the laptop stays plugged in.
     systemd.services.neon-battery-conservation = {
