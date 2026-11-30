@@ -232,13 +232,14 @@
             substituters = lib.mkBefore peerSubstituters;
             trusted-public-keys = lib.mkBefore [cachePublicKey];
 
-            # Peer proxy failures become immediate cache misses. Keep fallback enabled
-            # for the rare case where a peer disappears during an active NAR transfer.
+            # Offline peers become cache misses; a peer can still disappear mid-transfer.
             fallback = true;
 
-            # These caches expose live stores that can gain paths during the same
-            # distributed build, so a cached miss must not hide newly built outputs.
+            # Peer stores can change while Nix is running. Recheck both misses and hits:
+            # a cached narinfo from an offline peer would otherwise send Nix to a NAR
+            # that the proxy can only answer with a misleading 404.
             narinfo-cache-negative-ttl = lib.mkIf (peers != []) 0;
+            narinfo-cache-positive-ttl = lib.mkIf (peers != []) 0;
           };
 
           # This creates a forced-command SSH account that can only speak the Nix
