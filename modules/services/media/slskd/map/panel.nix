@@ -115,9 +115,11 @@ in {
         the selected time range -- not every peer slskd spoke to. Locations
         are approximate GeoLite2 city centroids supplied by
         sapics/ip-location-db, rounded to half a degree, so one dot is a
-        neighbourhood rather than a peer. The counts a dot reports on hover
+        neighborhood rather than a peer. The counts a dot reports on hover
         are all-time totals to that location, not totals for the selected
-        range, which only decides whether the dot is drawn at all.
+        range, which only decides whether the dot is drawn at all. Average
+        upload speed is the mean of completed uploads with a reported speed
+        to that cell, accumulated since speed tracking was enabled.
 
         Drag to pan and click the map before using the wheel to zoom. The
         basemap tiles are fetched by the browser from OpenStreetMap, so viewing
@@ -129,6 +131,7 @@ in {
         (cell "service_upload_peer_last_seen_seconds")
         (cell "service_upload_peer_files_total")
         (cell "service_upload_peer_bytes_total")
+        (cell "service_upload_peer_average_speed_bytes_per_second")
       ];
       spec = {
         valueMode = "timestamp";
@@ -148,6 +151,12 @@ in {
             queryIndex = 2;
             name = "Sent";
             unit = "bytes";
+            decimals = 1;
+          }
+          {
+            queryIndex = 3;
+            name = "Avg upload speed";
+            unit = "bytes/sec";
             decimals = 1;
           }
         ];

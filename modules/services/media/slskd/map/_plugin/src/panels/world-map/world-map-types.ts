@@ -29,7 +29,7 @@ export type WorldMapPlottedPoint = WorldMapPoint & { details: WorldMapDetail[] }
 export interface WorldMapQuerySettings {
   queryIndex: number;
   name?: string;
-  unit?: "bytes" | "decimal" | "timestamp";
+  unit?: "bytes" | "bytes/sec" | "decimal" | "timestamp";
   decimals?: number;
 }
 

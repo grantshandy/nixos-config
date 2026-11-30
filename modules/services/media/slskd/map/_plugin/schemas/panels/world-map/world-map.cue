@@ -11,7 +11,7 @@ package model
 #querySettings: {
 	queryIndex: int & >=0
 	name?:      string
-	unit?:      "bytes" | "decimal" | "timestamp"
+	unit?:      "bytes" | "bytes/sec" | "decimal" | "timestamp"
 	decimals?:  int & >=0
 }
 

@@ -11,16 +11,18 @@ import argparse
 import http.server
 import ipaddress
 import json
+import math
 import os
 import queue
 import signal
-import maxminddb
 import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+import maxminddb
 
 
 def label(value: object) -> str:
@@ -72,6 +74,8 @@ def render_metrics(path: str, state: dict, service: str) -> None:
         "# TYPE service_upload_peer_files_total counter",
         "# HELP service_upload_peer_bytes_total Bytes uploaded to peers in a geographic cell.",
         "# TYPE service_upload_peer_bytes_total counter",
+        "# HELP service_upload_peer_average_speed_bytes_per_second Mean of valid completed-upload speeds in a geographic cell.",
+        "# TYPE service_upload_peer_average_speed_bytes_per_second gauge",
     ]
     for cell in state["cells"].values():
         labels = {
@@ -90,6 +94,11 @@ def render_metrics(path: str, state: dict, service: str) -> None:
         )
         lines.append(f"service_upload_peer_files_total{{{encoded}}} {cell['files']}")
         lines.append(f"service_upload_peer_bytes_total{{{encoded}}} {cell['bytes']}")
+        if cell.get("speed_samples", 0) > 0:
+            lines.append(
+                f"service_upload_peer_average_speed_bytes_per_second{{{encoded}}} "
+                f"{cell['speed_sum'] / cell['speed_samples']}"
+            )
     tag = f'service="{label(service)}"'
     lines.extend(
         [
@@ -143,7 +152,7 @@ class Locator:
 
 
 def peer_upload(event: dict):
-    """Pull the peer's username and transferred size out of a webhook body.
+    """Pull the peer's username, transferred bytes, and speed out of a webhook body.
 
     Webhook bodies carry the serialised event itself; tolerate a future version
     nesting it under `data` rather than silently stopping to record peers.
@@ -160,7 +169,11 @@ def peer_upload(event: dict):
             transferred = int(size)
         except (TypeError, ValueError):
             transferred = 0
-        return username, transferred
+        speed = transfer.get("averageSpeed")
+        # Missing, zero, and non-finite speeds cannot contribute to a useful mean.
+        if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not math.isfinite(speed) or speed <= 0:
+            speed = None
+        return username, transferred, speed
     return None
 
 
@@ -201,7 +214,7 @@ class Observer:
         self.resolver = Resolver(args.api, args.resolve_attempts, args.timeout)
         self.events: queue.Queue = queue.Queue(maxsize=1024)
 
-    def record(self, username: str, transferred: int) -> None:
+    def record(self, username: str, transferred: int, speed: float | None) -> None:
         now = int(time.time())
         self.state["uploads"] += 1
         self.state["last_event"] = now
@@ -238,11 +251,17 @@ class Observer:
                 "longitude": f"{cell_longitude:.1f}",
                 "files": 0,
                 "bytes": 0,
+                "speed_sum": 0.0,
+                "speed_samples": 0,
                 "last_seen": 0,
             },
         )
         cell["files"] += 1
         cell["bytes"] += transferred
+        if speed is not None:
+            # Older saved cells have no speed fields; start counting from now.
+            cell["speed_sum"] = cell.get("speed_sum", 0.0) + speed
+            cell["speed_samples"] = cell.get("speed_samples", 0) + 1
         cell["last_seen"] = now
         print(f"recorded upload to {cell['label'] or cell_name}", flush=True)
         self.flush()

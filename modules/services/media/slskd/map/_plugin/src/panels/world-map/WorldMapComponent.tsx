@@ -70,6 +70,8 @@ function formatDetail(value: number, settings: WorldMapQuerySettings): string {
   switch (settings.unit) {
     case "bytes":
       return formatBytes(value, settings.decimals ?? 1);
+    case "bytes/sec":
+      return `${formatBytes(value, settings.decimals ?? 1)}/s`;
     case "timestamp":
       return new Date(value * 1000).toLocaleString();
     default:
