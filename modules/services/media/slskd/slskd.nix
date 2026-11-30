@@ -643,7 +643,7 @@ in {
   };
 
   fleet.monitoring.dashboards.slskd = let
-    perses = import ../perses/_lib.nix {inherit lib;};
+    perses = import ../../perses/_lib.nix {inherit lib;};
     inherit (perses) query timeSeries gauge stat thresholds colors group;
 
     node = "host=\"${media.host}\"";

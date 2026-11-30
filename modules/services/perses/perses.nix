@@ -165,21 +165,13 @@ in {
       victoriaMetricsPort,
       persesPort,
       projectName,
-      extraStorageRoot,
     }: {
       config,
       lib,
       pkgs,
-      utils,
       ...
     }: let
       dns = config.identity.homelab.dns;
-      extraStorageMountUnits =
-        lib.optional (config.fileSystems ? ${extraStorageRoot})
-        "${utils.escapeSystemdPath extraStorageRoot}.mount";
-      victoriaMetricsStatePath = "/var/lib/private/victoriametrics";
-      victoriaMetricsDataMountUnit = "${utils.escapeSystemdPath victoriaMetricsStatePath}.mount";
-      victoriaMetricsDataDir = "${extraStorageRoot}/victoriametrics";
 
       pluginArchive = pkgs.symlinkJoin {
         name = "perses-plugin-archive-with-map";
@@ -273,34 +265,13 @@ in {
 
       dashboardFiles = map dashboardFile (lib.attrValues dashboards);
     in {
-      # Store VictoriaMetrics' data on the external USB drive rather than the
-      # SD card, by bind-mounting its data directory onto the drive. The
-      # subdirectory has to exist before the bind mount runs, so the mount waits
-      # on tmpfiles. Starting it through multi-user.target keeps it out of the
-      # local-fs.target transaction and avoids an ordering cycle: tmpfiles runs
-      # after local-fs.target.
-      systemd.tmpfiles.rules = [
-        "d ${victoriaMetricsDataDir} 0700 root root - -"
-      ];
-
-      fileSystems.${victoriaMetricsStatePath} = {
-        device = victoriaMetricsDataDir;
-        fsType = "none";
-        options = [
-          "bind"
-          "x-systemd.after=systemd-tmpfiles-setup.service"
-          "x-systemd.wanted-by=multi-user.target"
-        ];
-      };
-
-      systemd.services.victoriametrics = {
-        bindsTo = extraStorageMountUnits ++ [victoriaMetricsDataMountUnit];
-        after = extraStorageMountUnits ++ [victoriaMetricsDataMountUnit];
-        unitConfig.RequiresMountsFor = [extraStorageRoot victoriaMetricsStatePath];
-      };
-
       services.victoriametrics = {
         enable = true;
+        # Keep this write-heavy database on the internal eMMC. Consumer USB
+        # flash can silently return corrupt file data even while ext4 metadata
+        # remains clean, which makes an affected VictoriaMetrics part fatal.
+        retentionPeriod = "30d";
+        extraOptions = ["-storage.minFreeDiskSpaceBytes=4GiB"];
         # Bound to all interfaces (not just loopback) so hosts on the tailnet
         # can push samples directly into `fleet.monitoring.victoriaMetricsUrl`
         # instead of waiting for the next scrape. The firewall below is what
@@ -352,6 +323,5 @@ in {
       persesService = config.fleet.services.Perses;
       inherit (config.fleet.monitoring) scrapeJobs dashboards exporterPort;
       inherit victoriaMetricsPort persesPort projectName;
-      extraStorageRoot = config.fleet.hosts.${config.fleet.services.Perses.host}.extraStorageRoot;
     };
 }
