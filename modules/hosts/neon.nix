@@ -43,11 +43,20 @@
     };
 
     networking = {
-      useDHCP = true;
-      wireless = {
-        enable = true;
-        networks."SummerHill_NET".pskRaw = "dca38956c6dbd03a98a8cdc48304b2566ab3b24161c6e47767c63de808c6d674";
-      };
+      useDHCP = false;
+      interfaces.enp3s0f3u2c2.useDHCP = true;
+      wireless.enable = false;
+    };
+
+    # Lenovo conservation mode limits charging while the laptop stays plugged in.
+    systemd.services.neon-battery-conservation = {
+      description = "Enable Lenovo battery conservation mode";
+      wantedBy = ["multi-user.target"];
+      after = ["systemd-modules-load.service"];
+      serviceConfig.Type = "oneshot";
+      script = ''
+        echo 1 > /sys/bus/platform/devices/VPC2004:00/conservation_mode
+      '';
     };
 
     services.openssh.settings.PasswordAuthentication = false;
