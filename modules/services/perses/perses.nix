@@ -295,6 +295,9 @@ in {
             folders = [project datasource] ++ dashboardFiles;
             interval = "1h";
           };
+          # The provisioned VictoriaMetrics datasource deliberately uses loopback,
+          # which Perses otherwise denies to protect against SSRF.
+          datasource.proxy.allowed_networks = ["127.0.0.1/32"];
           security.enable_auth = false; # auth handled by authelia
           plugin.path = "/run/perses/plugins";
         };

@@ -58,8 +58,6 @@
       GC_FORCE_UNMAP_ON_GCOLLECT = "1";
     };
 
-    services.journald.extraConfig = ''
-      SystemMaxUse=50M
-    '';
+    services.journald.settings.Journal.SystemMaxUse = "50M";
   };
 }

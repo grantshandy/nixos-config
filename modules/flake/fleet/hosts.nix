@@ -156,5 +156,5 @@ in {
     };
   };
 
-  config.fleet.stateVersion = "26.05";
+  config.fleet.stateVersion = "26.11";
 }
