@@ -74,6 +74,11 @@ in {
       idleTimeoutSeconds = 15 * 60;
       modelDirectory = "/var/lib/llama-models";
       modelPath = "${modelDirectory}/${model.fileName}";
+      modelsPreset = pkgs.writeText "llama-models.ini" ''
+        [${model.name}]
+        model = ${modelPath}
+        load-on-startup = false
+      '';
 
       # llama-server binds loopback only; `llama.port` is served by the
       # socket-activating proxy so the first request starts the model.
@@ -130,7 +135,7 @@ in {
         name = "llama-cpp-metrics";
         runtimeInputs = with pkgs; [coreutils curl gawk jq];
         text = ''
-          metrics_url="http://127.0.0.1:${toString config.services.llama-cpp.port}/models"
+          metrics_url="http://127.0.0.1:${toString backendPort}/models"
           output="${nodeExporterTextfileDir}/llama-cpp.prom"
           interval=2
 
@@ -283,72 +288,52 @@ in {
       services.llama-cpp = {
         enable = true;
         package = pkgs.llama-cpp-rocm;
-        modelsPreset.${model.name} = {
-          model = modelPath;
-          load-on-startup = false;
-        };
-        host = "127.0.0.1";
-        port = backendPort;
         openFirewall = false;
-        extraFlags = [
-          "--no-mmproj"
-          "--n-gpu-layers"
-          "99"
+        settings = {
+          host = "127.0.0.1";
+          port = backendPort;
+          models-preset = modelsPreset;
+          no-mmproj = true;
+          n-gpu-layers = 99;
           # The GPU also drives the desktop, so the split is chosen to leave a
           # gigabyte of VRAM spare rather than to fill it. Measured peak on an
           # RX 6600 at this context and batch size is 7072 MiB of 8176 MiB,
           # reached during prompt processing rather than at load. Throughput is
           # flat from 29 upwards (20.8-22.1 tok/s), so the headroom is free;
           # 28 and below fail to allocate and reset the display driver.
-          "--n-cpu-moe"
-          "36"
+          n-cpu-moe = 36;
           # Prevent llama.cpp's automatic fitter from silently overriding the
           # benchmarked CPU/GPU tensor placement.
-          "--fit"
-          "off"
-          "--ctx-size"
-          (toString model.contextLength)
+          fit = "off";
+          ctx-size = model.contextLength;
           # Unload the model and KV cache after being idle; the next request reloads them.
-          "--sleep-idle-seconds"
-          (toString idleTimeoutSeconds)
-          "--flash-attn"
-          "on"
-          "--cache-type-k"
-          "q8_0"
-          "--cache-type-v"
-          "q8_0"
+          sleep-idle-seconds = idleTimeoutSeconds;
+          flash-attn = "on";
+          cache-type-k = "q8_0";
+          cache-type-v = "q8_0";
           # A 1024-token physical batch prefills at 453 tok/s against 317 tok/s
           # at 512, which is the single largest reduction in CPU time per
           # request. Larger batches exhaust VRAM and reset the display driver.
-          "--batch-size"
-          "2048"
-          "--ubatch-size"
-          "1024"
+          batch-size = 2048;
+          ubatch-size = 1024;
           # Generation throughput plateaus at 8 threads (21.5 tok/s against
           # 22.4 at 12), so the remaining cores stay idle and the package runs
           # cooler. Prompt processing peaks at 8 threads outright.
-          "--threads"
-          "8"
-          "--threads-batch"
-          "8"
+          threads = 8;
+          threads-batch = 8;
           # Spin-waiting between graph nodes burns cores while the GPU works
           # without buying any throughput here (pp 316 against 319 tok/s).
-          "--poll"
-          "0"
-          "--parallel"
-          "1"
-          "--n-predict"
-          (toString model.maxOutputTokens)
-          "--reasoning"
-          "off"
+          poll = 0;
+          parallel = 1;
+          n-predict = model.maxOutputTokens;
+          reasoning = "off";
           # Keep evicted prompt caches in host RAM. Re-prefilling an agent
           # conversation is the longest CPU burn in this workload, so paying
           # 8 GiB of the 48 GiB installed to avoid it is the cheapest win here.
-          "--cache-ram"
-          "8192"
-          "--kv-unified"
-          "--jinja"
-        ];
+          cache-ram = 8192;
+          kv-unified = true;
+          jinja = true;
+        };
       };
 
       systemd.services.llama-model-provision = {

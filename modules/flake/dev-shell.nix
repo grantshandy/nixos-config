@@ -90,7 +90,7 @@
         fi
 
         echo "Copying flake + inputs to $target_host..."
-        meta=$(nix flake archive --json --dry-run .)
+        meta=$(nix flake archive --json .)
         src=$(jq -r .path <<<"$meta")
         mapfile -t paths < <(jq -r '.. | .path? // empty' <<<"$meta")
         nix copy --to "$remote" --substitute-on-destination "''${paths[@]}"
@@ -107,7 +107,8 @@
           find \"\$work\" -mindepth 1 -maxdepth 1 ! -name .gcroots -exec rm -rf {} +
           cp -rL --no-preserve=mode,ownership '$src'/. \"\$work\"
           cd \"\$work\"
-          ${lib.getExe colmena} apply --keep-result --verbose --show-trace $*
+          NIX_CONFIG=\"substituters = https://cache.nixos.org/\" \
+            ${lib.getExe colmena} apply --keep-result --verbose --show-trace --no-substitute $*
         "
       '';
     };
@@ -120,6 +121,7 @@
         pkgs.git
         deployConfig
         fleetTree
+        colmena
       ];
     };
   };

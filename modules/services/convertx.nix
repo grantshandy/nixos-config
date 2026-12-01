@@ -83,6 +83,11 @@ in {
 
       dontConfigure = true;
 
+      postPatch = ''
+        substituteInPlace tsconfig.json \
+          --replace-fail '"downlevelIteration": true,' ' '
+      '';
+
       buildPhase = ''
         runHook preBuild
 
