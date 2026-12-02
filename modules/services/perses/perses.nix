@@ -264,7 +264,7 @@ in {
       services.victoriametrics = {
         enable = true;
         retentionPeriod = "30d";
-        extraOptions = ["-storage.minFreeDiskSpaceBytes=4GiB"];
+        extraOptions = ["-storage.minFreeDiskSpaceBytes=1GiB"];
         # Bound to all interfaces (not just loopback) so hosts on the tailnet
         # can push samples directly into `fleet.monitoring.victoriaMetricsUrl`
         # instead of waiting for the next scrape. The firewall below is what

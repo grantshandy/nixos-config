@@ -27,7 +27,7 @@ in {
     inherit extraStorageRoot;
   };
 
-  flake.modules.nixos.krypton = {modulesPath, ...}: {
+  flake.modules.nixos.krypton = {lib, modulesPath, ...}: {
     imports = [
       (modulesPath + "/profiles/minimal.nix")
       (import ./_hardware/krypton.nix {inherit extraStorageRoot;})
@@ -35,7 +35,15 @@ in {
 
     networking.useDHCP = true;
 
+    # Keep Nix for garbage collection, but do not pin two nixpkgs source trees
+    # on a host whose configurations are built and deployed from radon.
+    nixpkgs.flake = {
+      setNixPath = false;
+      setFlakeRegistry = false;
+    };
+
     nix = {
+      registry = lib.mkForce {};
       gc = {
         automatic = true;
         dates = "weekly";

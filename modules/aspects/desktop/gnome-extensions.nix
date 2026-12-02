@@ -5,7 +5,11 @@
   flake.modules.homeManager.gnome = {pkgs, ...}: let
     extensions = with pkgs.gnomeExtensions; [
       blur-my-shell # make overview background blurred background image. Very nice.
-      pip-on-top
+      (pip-on-top.overrideAttrs (old: {
+        postPatch = (old.postPatch or "") + ''
+          substituteInPlace metadata.json --replace-fail '"50"' '"50", "51"'
+        '';
+      }))
     ];
   in {
     home.packages = extensions;

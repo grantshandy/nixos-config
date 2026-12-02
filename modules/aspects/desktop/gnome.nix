@@ -113,6 +113,7 @@ in {
       # enable automatic timezone and location services
       # "org/gnome/desktop/datetime".automatic-timezone = true;
       "org/gnome/system/location".enabled = true;
+      "org/gnome/shell".always-show-log-out = true;
 
       # vv personal preferences vv
       "org/gnome/desktop/interface" = {

@@ -39,7 +39,7 @@ in {
     ipLocationUpdater = pythonProgram "update-ip-location-db" ./ip-location-db-update.py;
     peerObserver = pythonProgram "upload-peer-observer" ./upload-peer-observer.py;
   in {
-    services.slskd.settings.integration.webhooks.upload-peer-geo = {
+    services.slskd.settings.integrations.webhooks.upload-peer-geo = {
       on = ["UploadFileComplete"];
       call.url = "http://127.0.0.1:${toString peerObserverPort}/";
       timeout = 5000;

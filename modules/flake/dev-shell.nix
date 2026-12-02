@@ -77,7 +77,7 @@
       name = "deploy-config";
       runtimeInputs = [pkgs.coreutils pkgs.git pkgs.nix pkgs.openssh pkgs.jq];
       text = ''
-        target_host="radon"
+        target_host="neon"
         remote="ssh-ng://$target_host"
 
         repo=$(git rev-parse --show-toplevel)
@@ -109,7 +109,7 @@
           find \"\$work\" -mindepth 1 -maxdepth 1 ! -name .gcroots -exec rm -rf {} +
           cp -rL --no-preserve=mode,ownership '$src'/. \"\$work\"
           cd \"\$work\"
-          exec ${lib.getExe colmena} apply --keep-result --verbose --show-trace $apply_args
+          ${lib.getExe colmena} apply --keep-result --verbose --show-trace $*
         "
 
         echo "Copying flake, inputs, and colmena to $target_host..."

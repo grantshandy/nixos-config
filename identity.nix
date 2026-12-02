@@ -13,6 +13,7 @@
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIaZ9pBCPNIueogJ+28JBgwg8oGVFl8UxCyG4PJT5syC grant@radon"
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE/3ShunvZsf43FQUOBrZfquVTR1VEWrI6KbdfCoh71U grant@xenon"
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP59990ax7Hh7lz8nEKrSj5ka7XJLRGeBN1i7yo66Ztd grant@helium"
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPdkD2TTpVhkCoW0Gy8n27X0/S/hkJ+pRigjpj+tNSTY grant@neon"
     ];
     hostKeys = {
       krypton = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICJmasqg4lanXXND8Ws6ZuynICoixLjh14uR0z5Pppvj root@krypton";

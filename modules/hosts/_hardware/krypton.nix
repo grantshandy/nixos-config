@@ -36,7 +36,17 @@
   swapDevices = [];
 
   nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
-  hardware.cpu.intel.updateMicrocode = lib.mkDefault config.hardware.enableRedistributableFirmware;
+  # The system only has a Realtek wired NIC and a Gemini Lake iGPU. The full
+  # redistributable firmware bundle is ~850 MiB; preserve the GPU's DMC and
+  # optional GuC/HuC firmware without retaining every other device's blobs.
+  hardware.enableRedistributableFirmware = false;
+  hardware.cpu.intel.updateMicrocode = true;
+  hardware.firmware = [
+    (pkgs.runCommand "krypton-geminilake-firmware" {} ''
+      mkdir -p $out/lib/firmware/i915
+      cp -L ${pkgs.linux-firmware}/lib/firmware/i915/glk_* $out/lib/firmware/i915/
+    '')
+  ];
 
   # Gemini Lake iGPU (8086:3185)
   hardware.graphics = {

@@ -16,10 +16,7 @@ in {
   fleet.aspects.headscale.hosts = [headplane.host];
 
   flake.modules.nixos.headscale =
-    ({
-      headplane,
-      tailnetIpv4,
-    }: {
+    ({headplane}: {
       inputs,
       config,
       pkgs,
@@ -90,7 +87,7 @@ in {
           dns = {
             magic_dns = true;
             base_domain = "ts.${dns}";
-            nameservers.global = [tailnetIpv4];
+            nameservers.global = ["9.9.9.9" "1.1.1.1"];
           };
 
           database = {
@@ -111,6 +108,7 @@ in {
           headscale = {
             url = "http://127.0.0.1:${toString headscale_port}";
             api_key_path = headscale_key_path;
+            config_path = toString config.services.headscale.configFile;
           };
 
           server = {
@@ -188,6 +186,5 @@ in {
       };
     }) {
       inherit headplane;
-      tailnetIpv4 = config.fleet.hosts.${headplane.host}.tailscale.ipv4;
     };
 }

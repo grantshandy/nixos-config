@@ -213,7 +213,7 @@ in {
       };
     };
 
-    services.slskd.settings.integration.scripts.upload-notify = {
+    services.slskd.settings.integrations.scripts.upload-notify = {
       on = ["UploadFileComplete"];
       run.executable = lib.getExe uploadHook;
     };

@@ -203,15 +203,13 @@
           secrets.nix-cache-private-key.file = ../../secrets/nix-cache-private-key.age;
         };
 
-        services.nix-serve = lib.mkIf (servesCache thisHost) {
+        services.harmonia.cache = lib.mkIf (servesCache thisHost) {
           enable = true;
-          package = pkgs.nix-serve-ng;
-          bindAddress = "0.0.0.0";
-          port = thisHost.buildCluster.cache.provide.port;
-          secretKeyFile = config.age.secrets.nix-cache-private-key.path;
+          settings.bind = "0.0.0.0:${toString thisHost.buildCluster.cache.provide.port}";
+          signKeyPaths = [config.age.secrets.nix-cache-private-key.path];
         };
 
-        systemd.services.nix-serve.restartTriggers =
+        systemd.services.harmonia.restartTriggers =
           lib.mkIf (servesCache thisHost) [../../secrets/nix-cache-private-key.age];
 
         networking.firewall.interfaces.tailscale0.allowedTCPPorts =
