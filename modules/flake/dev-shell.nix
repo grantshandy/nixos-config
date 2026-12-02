@@ -75,11 +75,13 @@
 
     deployConfig = pkgs.writeShellApplication {
       name = "deploy-config";
-      runtimeInputs = [pkgs.git pkgs.nix pkgs.openssh pkgs.jq];
+      runtimeInputs = [pkgs.coreutils pkgs.git pkgs.nix pkgs.openssh pkgs.jq];
       text = ''
         target_host="radon"
         remote="ssh-ng://$target_host"
 
+        repo=$(git rev-parse --show-toplevel)
+        cd "$repo"
         mapfile -t untracked < <(git ls-files --others --exclude-standard)
         if ((''${#untracked[@]} != 0)); then
           echo "deploy-config: refusing to deploy an incomplete Git flake." >&2
@@ -89,17 +91,17 @@
           exit 1
         fi
 
-        echo "Copying flake + inputs to $target_host..."
+        local_host=$(uname -n)
+        if [[ "''${local_host%%.*}" == "$target_host" ]]; then
+          echo "Running colmena locally on $target_host..."
+          exec ${lib.getExe colmena} apply --keep-result --verbose --show-trace "$@"
+        fi
+
+        echo "Archiving flake + inputs..."
         meta=$(nix flake archive --json .)
-        src=$(jq -r .path <<<"$meta")
-        mapfile -t paths < <(jq -r '.. | .path? // empty' <<<"$meta")
-        nix copy --to "$remote" --substitute-on-destination "''${paths[@]}"
-
-        echo "Copying colmena to $target_host..."
-        nix copy --to "$remote" --substitute-on-destination ${colmena}
-
-        echo "Running colmena on $target_host..."
-        ssh -t "$target_host" "
+        src=$(jq -er .path <<<"$meta")
+        apply_args=$(jq -nr '$ARGS.positional | map(@sh) | join(" ")' --args -- "$@")
+        deploy_command="
           set -e
           work=\"\$HOME/.local/state/nixos-config\"
           mkdir -p \"\$work\"
@@ -107,9 +109,15 @@
           find \"\$work\" -mindepth 1 -maxdepth 1 ! -name .gcroots -exec rm -rf {} +
           cp -rL --no-preserve=mode,ownership '$src'/. \"\$work\"
           cd \"\$work\"
-          NIX_CONFIG=\"substituters = https://cache.nixos.org/\" \
-            ${lib.getExe colmena} apply --keep-result --verbose --show-trace --no-substitute $*
+          exec ${lib.getExe colmena} apply --keep-result --verbose --show-trace $apply_args
         "
+
+        echo "Copying flake, inputs, and colmena to $target_host..."
+        mapfile -t paths < <(jq -r '.. | .path? // empty' <<<"$meta")
+        nix copy --to "$remote" --substitute-on-destination "''${paths[@]}" ${colmena}
+
+        echo "Running colmena on $target_host..."
+        exec ssh -t "$target_host" "$deploy_command"
       '';
     };
   in {

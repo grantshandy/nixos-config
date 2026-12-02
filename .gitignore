@@ -2,6 +2,7 @@ result
 result-*
 *.iso
 .direnv
+.gcroots/
 secrets/*.txt
 secrets/*.swp
 hosts/*/*-token.txt

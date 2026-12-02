@@ -110,7 +110,18 @@
 
   mkColmenaNode = name: host:
     [
-      ({config, ...}: {
+      ({
+        config,
+        lib,
+        ...
+      }: {
+        # Colmena calls eval-config.nix without the nixpkgs flake's lib and source metadata.
+        nixpkgs.flake.source = inputs.nixpkgs.outPath;
+        system.nixos = {
+          versionSuffix = lib.mkDefault inputs.nixpkgs.lib.trivial.versionSuffix;
+          revision = lib.mkDefault (inputs.nixpkgs.lib.trivial.revisionWithDefault null);
+        };
+
         deployment = {
           targetHost = name;
           targetPort = host.ssh.port;

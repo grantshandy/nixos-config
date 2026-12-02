@@ -84,6 +84,9 @@
           lib.concatMapStringsSep "\n" (provider: ''
             Host ${builderHostName provider.name}
               Port ${toString provider.host.ssh.port}
+              ConnectTimeout 3
+              ServerAliveInterval 10
+              ServerAliveCountMax 3
           '')
           eligibleProviders;
 
@@ -136,6 +139,21 @@
           )
           peers;
 
+        proxyPeer = peer: readTimeout: {
+          # Resolve on demand so an offline peer cannot prevent Nginx from starting.
+          proxyPass = "http://$cache_peer:${toString peer.host.buildCluster.cache.provide.port}";
+          extraConfig = ''
+            set $cache_peer ${builderHostName peer.name};
+            rewrite ^/${proxyPathFor peer}/(.*)$ /$1 break;
+            proxy_connect_timeout 500ms;
+            proxy_read_timeout ${readTimeout};
+            proxy_buffering off;
+            proxy_request_buffering off;
+            proxy_intercept_errors on;
+            error_page 500 502 503 504 = @cache_miss;
+          '';
+        };
+
         proxyLocations =
           builtins.listToAttrs (lib.concatMap (peer: [
               {
@@ -150,22 +168,13 @@
                 };
               }
               {
+                # A peer can accept TCP but hang before returning metadata.
+                name = "~ ^/${proxyPathFor peer}/[^/]+[.]narinfo$";
+                value = proxyPeer peer "2s";
+              }
+              {
                 name = "/${proxyPathFor peer}/";
-                value = {
-                  # A variable defers DNS resolution until request time, so an offline
-                  # cache peer cannot prevent Nginx from starting.
-                  proxyPass = "http://$cache_peer:${toString peer.host.buildCluster.cache.provide.port}";
-                  extraConfig = ''
-                    set $cache_peer ${builderHostName peer.name};
-                    rewrite ^/${proxyPathFor peer}/(.*)$ /$1 break;
-                    proxy_connect_timeout 500ms;
-                    proxy_read_timeout 5m;
-                    proxy_buffering off;
-                    proxy_request_buffering off;
-                    proxy_intercept_errors on;
-                    error_page 500 502 503 504 = @cache_miss;
-                  '';
-                };
+                value = proxyPeer peer "5m";
               }
             ])
             peers)
@@ -180,7 +189,7 @@
           ];
           extraConfig = ''
             access_log off;
-            error_log /dev/null crit;
+            resolver_timeout 2s;
           '';
           locations = proxyLocations;
         };
@@ -196,6 +205,7 @@
 
         services.nix-serve = lib.mkIf (servesCache thisHost) {
           enable = true;
+          package = pkgs.nix-serve-ng;
           bindAddress = "0.0.0.0";
           port = thisHost.buildCluster.cache.provide.port;
           secretKeyFile = config.age.secrets.nix-cache-private-key.path;
