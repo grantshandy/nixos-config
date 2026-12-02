@@ -100,7 +100,6 @@
         echo "Archiving flake + inputs..."
         meta=$(nix flake archive --json .)
         src=$(jq -er .path <<<"$meta")
-        apply_args=$(jq -nr '$ARGS.positional | map(@sh) | join(" ")' --args -- "$@")
         deploy_command="
           set -e
           work=\"\$HOME/.local/state/nixos-config\"
