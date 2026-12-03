@@ -152,7 +152,7 @@ in {
     port = persesPort;
     localProxy.port = persesPort;
     directory = true;
-    bookmark = false;
+    bookmark = true;
   };
 
   config.flake.modules.nixos.Perses =

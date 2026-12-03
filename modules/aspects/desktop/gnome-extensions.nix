@@ -5,6 +5,7 @@
   flake.modules.homeManager.gnome = {pkgs, ...}: let
     extensions = with pkgs.gnomeExtensions; [
       blur-my-shell # make overview background blurred background image. Very nice.
+      just-perfection
       (pip-on-top.overrideAttrs (old: {
         postPatch = (old.postPatch or "") + ''
           substituteInPlace metadata.json --replace-fail '"50"' '"50", "51"'
@@ -21,6 +22,7 @@
       };
 
       "org/gnome/shell/extensions/blur-my-shell/panel".override-background-dynamically = true;
+      "org/gnome/shell/extensions/just-perfection".world-clock = false;
       "org/gnome/shell/extensions/pip-on-top".stick = true;
     };
   };

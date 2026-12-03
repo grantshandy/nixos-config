@@ -13,7 +13,6 @@ in {
   flake.modules.nixos.gnome = {
     config,
     pkgs,
-    pkgs-unstable,
     ...
   }: {
     # Enable the desktop environment and display manager
@@ -25,7 +24,6 @@ in {
       epiphany
       gnome-calendar
       gnome-console
-      gnome-calculator
       gnome-contacts
       gnome-maps
       gnome-music
@@ -40,7 +38,6 @@ in {
       seahorse
     ];
     environment.systemPackages = with pkgs; [
-      pkgs-unstable.gnome-calculator
       ptyxis
       resources
     ];
