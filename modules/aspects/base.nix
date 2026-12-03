@@ -171,6 +171,7 @@ in {
       ripgrep
       tldr
       fastfetch
+      unzip
     ];
 
     programs.tmux = {
