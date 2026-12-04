@@ -174,6 +174,7 @@ in {
       tldr
       fastfetch
       unzip
+      zip
     ];
 
     programs.tmux = {
