@@ -37,8 +37,6 @@ in {
   }: {
     imports = [(import ./_hardware/radon.nix {inherit extraStorageRoot;})];
 
-    time.timeZone = "America/Denver";
-
     users.users.${config.identity.user.name} = {
       isNormalUser = true;
       extraGroups = ["wheel"];

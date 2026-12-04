@@ -90,7 +90,7 @@
 in {
   fleet.aspects.base.default = true;
 
-  flake.modules.nixos.base = {config, ...}: {
+  flake.modules.nixos.base = {config, lib, ...}: {
     imports = [
       inputs.agenix.nixosModules.default
       identityModule
@@ -98,6 +98,8 @@ in {
     ];
 
     configuration.stateVersion = stateVersion;
+
+    time.timeZone = lib.mkDefault "America/Denver";
 
     i18n = let
       lc = "en_US.UTF-8";

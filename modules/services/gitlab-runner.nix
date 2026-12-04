@@ -13,11 +13,17 @@
     |> lib.filterAttrs (_: host: lib.elem runnerTag host.tags)
     |> lib.attrNames;
 
+  runnerHost =
+    if lib.length runnerHosts == 1
+    then lib.head runnerHosts
+    else throw "Exactly one host must be tagged '${runnerTag}' for the desktop VPN helper, found: ${lib.concatStringsSep ", " runnerHosts}.";
+
   # Named here rather than in the metrics store, because it is this file's
   # queries that select on it.
   scrapeJob = "ci-jobs";
 in {
   fleet.aspects.gitlab-runner.tags = [runnerTag];
+  fleet.aspects.vpn-gitlab-runner.tags = ["desktop"];
 
   # Job state has to be sampled far more often than the fleet-wide scrape, or a
   # short build never shows up at all.
@@ -27,6 +33,132 @@ in {
     collectors = ["textfile"];
     keepMetrics = ["gitlab_runner_.*"];
   };
+
+  flake.modules.homeManager.vpn-gitlab-runner = {
+    lib,
+    pkgs,
+    ...
+  }: let
+    tokenAvailable = builtins.pathExists ../../secrets/gitlab-runner-token.age;
+    serviceName = "uofu-runner-vpn-monitor";
+    vpnServer = "vpn.utah.edu";
+
+    monitor = pkgs.writeShellApplication {
+      name = serviceName;
+      runtimeInputs = with pkgs; [coreutils libnotify openssh];
+      text = ''
+        state_dir="''${XDG_STATE_HOME:-$HOME/.local/state}/${serviceName}"
+        state_file="$state_dir/status"
+        mkdir -p "$state_dir"
+
+        status=""
+        if ! status="$(ssh \
+          -o BatchMode=yes \
+          -o ConnectTimeout=10 \
+          -o ServerAliveInterval=5 \
+          ${runnerHost} \
+          sudo -n uofu-ci-status 2>/dev/null)"; then
+          status="''${status:-ssh-unreachable}"
+        fi
+        previous="$(cat "$state_file" 2>/dev/null || true)"
+
+        if [ "$status" = active ]; then
+          rm -f "$state_file"
+          exit 0
+        fi
+        if [ "$status" = "$previous" ]; then
+          exit 0
+        fi
+
+        printf '%s\n' "$status" >"$state_file"
+        case "$status" in
+          needs-auth)
+            notify-send \
+              --urgency=critical \
+              --app-name="GitLab Runner" \
+              "${runnerHost} VPN needs authentication" \
+              "Run ‘uofu-runner-vpn renew’ to reconnect the GitLab runner."
+            ;;
+          unreachable)
+            notify-send \
+              --urgency=normal \
+              --app-name="GitLab Runner" \
+              "${runnerHost} GitLab endpoint is unreachable" \
+              "The VPN is connected, but the private GitLab server did not respond."
+            ;;
+          misconfigured)
+            notify-send \
+              --urgency=critical \
+              --app-name="GitLab Runner" \
+              "${runnerHost} GitLab runner is misconfigured" \
+              "CI_SERVER_URL is missing or invalid in the runner credential."
+            ;;
+          ssh-unreachable)
+            notify-send \
+              --urgency=normal \
+              --app-name="GitLab Runner" \
+              "Cannot reach ${runnerHost}’s GitLab runner" \
+              "The status check could not connect to ${runnerHost} over SSH."
+            ;;
+          *)
+            notify-send \
+              --urgency=normal \
+              --app-name="GitLab Runner" \
+              "Cannot check ${runnerHost}’s GitLab runner" \
+              "SSH or the ${runnerHost} status helper is unavailable."
+            ;;
+        esac
+      '';
+    };
+
+    command = pkgs.writeShellApplication {
+      name = "uofu-runner-vpn";
+      runtimeInputs = [pkgs.gp-saml-gui pkgs.openssh];
+      text = ''
+        case "''${1:-}" in
+          renew)
+            echo "Complete the University of Utah login in the local window."
+            auth="$(${lib.getExe pkgs.gp-saml-gui} -g --clientos Windows ${vpnServer})"
+            eval "$auth"
+            : "''${HOST:?Missing VPN host}"
+            : "''${USER:?Missing VPN user}"
+            : "''${COOKIE:?Missing VPN cookie}"
+            : "''${OS:?Missing VPN OS}"
+            printf '%s\n%s\n%s\n%s\n' "$HOST" "$USER" "$COOKIE" "$OS" |
+              ssh ${runnerHost} sudo -n uofu-ci-submit-auth
+            ;;
+          status)
+            exec ssh ${runnerHost} sudo -n uofu-ci-status
+            ;;
+          *)
+            echo "Usage: uofu-runner-vpn {renew|status}" >&2
+            exit 2
+            ;;
+        esac
+      '';
+    };
+  in
+    lib.mkIf tokenAvailable {
+      home.packages = [command];
+
+      systemd.user.services.${serviceName} = {
+        Unit.Description = "Check ${runnerHost}'s University VPN GitLab runner";
+        Service = {
+          Type = "oneshot";
+          ExecStart = lib.getExe monitor;
+        };
+      };
+
+      systemd.user.timers.${serviceName} = {
+        Unit.Description = "Periodically check ${runnerHost}'s University VPN GitLab runner";
+        Timer = {
+          OnBootSec = "2m";
+          OnUnitActiveSec = "5m";
+          Persistent = true;
+        };
+        Install.WantedBy = ["timers.target"];
+      };
+    };
 
   flake.modules.nixos.gitlab-runner = ({
     storageRoots,
@@ -41,9 +173,15 @@ in {
     tokenFile = ../../secrets/gitlab-runner-token.age;
     tokenAvailable = builtins.pathExists tokenFile;
 
-    ciName = "uofu-ci";
+    namespace = "uofu-ci";
     hostName = config.networking.hostName;
-    podmanRuntimeDir = "/run/${ciName}-podman";
+    hostInterface = "${namespace}-host";
+    hostAddress = "10.203.0.1";
+    namespaceInterface = "${namespace}-peer";
+    tunnelInterface = "${namespace}-vpn";
+    nixCacheProxyPort = 6000;
+    runtimeDir = "/run/${namespace}";
+    podmanRuntimeDir = "/run/${namespace}-podman";
     # The runner follows the "ci" tag, so its build tree comes from whichever
     # machine it landed on rather than from the media pool it used to borrow.
     storageRoot =
@@ -70,14 +208,14 @@ in {
     podmanSocket = "${podmanRuntimeDir}/podman.sock";
     podmanRunRoot = "${podmanRuntimeDir}/storage";
     podmanPackage = config.virtualisation.podman.package;
-    podmanStorageConfig = pkgs.writeText "${ciName}-storage.conf" ''
+    podmanStorageConfig = pkgs.writeText "${namespace}-storage.conf" ''
       [storage]
       driver = "overlay"
       graphroot = "${podmanDataDir}"
       runroot = "${podmanRunRoot}"
     '';
     podmanRuntimeSetup = pkgs.writeShellApplication {
-      name = "${ciName}-podman-runtime-setup";
+      name = "${namespace}-podman-runtime-setup";
       runtimeInputs = [pkgs.coreutils pkgs.diffutils];
       text = ''
         # Podman keeps this legacy tmpdir in its persistent database. Its alive
@@ -107,14 +245,189 @@ in {
     nixBuildDir = "${runnerCacheDir}/auxq-nix-build";
     nixXdgCacheDir = "${runnerCacheDir}/auxq-nix-xdg-cache";
     nixTmpDir = "${runnerCacheDir}/auxq-nix-tmp";
-    # The host's loopback cache proxy is not reachable from job containers.
     ciSubstituters =
       config.nix.settings.substituters
-      |> lib.filter (url: !(lib.hasPrefix "http://127.0.0.1:6000/" url));
+      |> map (lib.replaceStrings
+        ["http://127.0.0.1:${toString nixCacheProxyPort}"]
+        ["http://${hostAddress}:${toString nixCacheProxyPort}"]);
     ciTrustedPublicKeys = config.nix.settings.trusted-public-keys;
+    vpnServer = "vpn.utah.edu";
+
+    namespaceSetup = pkgs.writeShellApplication {
+      name = "${namespace}-netns";
+      runtimeInputs = with pkgs; [coreutils gnugrep iproute2 nftables];
+      text = ''
+        case "''${1:-}" in
+          start)
+            if ip netns list | grep -q '^${namespace}\b'; then
+              ip netns delete ${namespace}
+            fi
+            ip link delete ${hostInterface} 2>/dev/null || true
+
+            ip netns add ${namespace}
+            ip link add ${hostInterface} type veth peer name ${namespaceInterface}
+            ip link set ${namespaceInterface} netns ${namespace}
+
+            ip address add ${hostAddress}/30 dev ${hostInterface}
+            ip link set ${hostInterface} up
+            ip -n ${namespace} link set lo up
+            ip -n ${namespace} address add 10.203.0.2/30 dev ${namespaceInterface}
+            ip -n ${namespace} link set ${namespaceInterface} up
+            ip -n ${namespace} route add default via 10.203.0.1
+
+            ip netns exec ${namespace} nft -f - <<'EOF'
+        table inet uofu_ci {
+          chain output {
+            type filter hook output priority filter; policy drop;
+            oifname "lo" accept
+            ct state established,related accept
+            meta skuid 0 oifname "${namespaceInterface}" accept
+            oifname "${tunnelInterface}" accept
+          }
+
+          chain forward {
+            type filter hook forward priority filter; policy drop;
+            ct state established,related accept
+            iifname "podman*" ip daddr ${hostAddress} tcp dport ${toString nixCacheProxyPort} accept
+            iifname "podman*" oifname "podman*" accept
+            oifname "${tunnelInterface}" accept
+          }
+        }
+        EOF
+
+            install -d -m 0700 ${runtimeDir}
+            cp /etc/resolv.conf ${runtimeDir}/resolv.conf
+            chmod 0644 ${runtimeDir}/resolv.conf
+            ;;
+          stop)
+            ip netns delete ${namespace} 2>/dev/null || true
+            ip link delete ${hostInterface} 2>/dev/null || true
+            ;;
+          *)
+            echo "Usage: ${namespace}-netns {start|stop}" >&2
+            exit 2
+            ;;
+        esac
+      '';
+    };
+
+    vpncScript = pkgs.writeShellScript "${namespace}-vpnc-script" ''
+      set -eu
+
+      dns_servers="''${INTERNAL_IP4_DNS:-} ''${INTERNAL_IP6_DNS:-}"
+      case "''${reason:-}" in
+        connect | reconnect)
+          : >${runtimeDir}/resolv.conf.new
+          for server in $dns_servers; do
+            printf 'nameserver %s\n' "$server" >>${runtimeDir}/resolv.conf.new
+          done
+          if [ ! -s ${runtimeDir}/resolv.conf.new ]; then
+            cp /etc/resolv.conf ${runtimeDir}/resolv.conf.new
+          fi
+          chmod 0644 ${runtimeDir}/resolv.conf.new
+          mv ${runtimeDir}/resolv.conf.new ${runtimeDir}/resolv.conf
+          ;;
+      esac
+
+      unset INTERNAL_IP4_DNS INTERNAL_IP6_DNS CISCO_DEF_DOMAIN CISCO_SPLIT_DNS
+      exec ${pkgs.vpnc-scripts}/bin/vpnc-script
+    '';
+
+    vpnStart = pkgs.writeShellApplication {
+      name = "${namespace}-vpn-start";
+      runtimeInputs = with pkgs; [coreutils gawk gnugrep gnused iproute2 openconnect];
+      text = ''
+        for field in host user cookie os; do
+          if [ ! -s "${runtimeDir}/$field" ]; then
+            echo "VPN authentication is missing; run uofu-runner-vpn renew from a desktop" >&2
+            exit 1
+          fi
+        done
+
+        host="$(cat ${runtimeDir}/host)"
+        user="$(cat ${runtimeDir}/user)"
+        cookie="$(cat ${runtimeDir}/cookie)"
+        os="$(cat ${runtimeDir}/os)"
+
+        # vpnc-script removes the underlay default route when a VPN session ends.
+        # Restore it before OpenConnect needs to contact the VPN gateway again.
+        ip route replace default via 10.203.0.1 dev ${namespaceInterface}
+
+        printf '%s\n' "$cookie" | exec openconnect \
+          --protocol=gp \
+          --interface=${tunnelInterface} \
+          --script=${vpncScript} \
+          --user="$user" \
+          --os="$os" \
+          --passwd-on-stdin \
+          --non-inter \
+          "$host"
+      '';
+    };
+
+    submitAuth = pkgs.writeShellApplication {
+      name = "${namespace}-submit-auth";
+      runtimeInputs = with pkgs; [coreutils iproute2 systemd];
+      text = ''
+        if [ "$(id -u)" -ne 0 ]; then
+          echo "${namespace}-submit-auth must run as root" >&2
+          exit 1
+        fi
+
+        IFS= read -r host
+        IFS= read -r user
+        IFS= read -r cookie
+        IFS= read -r os
+
+        case "$host" in
+          https://${vpnServer} | https://${vpnServer}/*) ;;
+          *)
+            echo "Refusing credentials for an unexpected VPN host" >&2
+            exit 1
+            ;;
+        esac
+        case "$os" in
+          win | linux | linux-64 | mac-intel) ;;
+          *)
+            echo "Refusing an unexpected OpenConnect OS value" >&2
+            exit 1
+            ;;
+        esac
+        if [ -z "$user" ] || [ -z "$cookie" ]; then
+          echo "The VPN authentication response was incomplete" >&2
+          exit 1
+        fi
+
+        install -d -m 0700 ${runtimeDir}
+        umask 0077
+        printf '%s\n' "$host" >${runtimeDir}/host.new
+        printf '%s\n' "$user" >${runtimeDir}/user.new
+        printf '%s\n' "$cookie" >${runtimeDir}/cookie.new
+        printf '%s\n' "$os" >${runtimeDir}/os.new
+        for field in host user cookie os; do
+          mv "${runtimeDir}/$field.new" "${runtimeDir}/$field"
+        done
+
+        systemctl restart ${namespace}-vpn.service
+        for _ in $(seq 1 30); do
+          if ip -n ${namespace} link show ${tunnelInterface} >/dev/null 2>&1; then
+            systemctl restart ${namespace}-podman.service
+            systemctl restart ${namespace}-podman-setup.service
+            systemctl restart gitlab-runner.service
+            echo "University VPN, CI container runtime, and GitLab Runner are active"
+            exit 0
+          fi
+          sleep 1
+        done
+
+        echo "OpenConnect did not create ${tunnelInterface} within 30 seconds" >&2
+        systemctl --no-pager --full status ${namespace}-vpn.service >&2 || true
+        exit 1
+      '';
+    };
 
     podmanSetup = pkgs.writeShellApplication {
-      name = "${ciName}-podman-setup";
+      name = "${namespace}-podman-setup";
       runtimeInputs = [pkgs.coreutils pkgs.findutils podmanPackage];
       text = ''
         podman=(podman --remote --url unix://${podmanSocket})
@@ -160,10 +473,41 @@ in {
       '';
     };
 
+    vpnStatus = pkgs.writeShellApplication {
+      name = "${namespace}-status";
+      runtimeInputs = with pkgs; [coreutils curl gnused iproute2 systemd];
+      text = ''
+        if ! systemctl is-active --quiet ${namespace}-vpn.service; then
+          echo needs-auth
+          exit 1
+        fi
+        if ! ip -n ${namespace} link show ${tunnelInterface} >/dev/null 2>&1; then
+          echo needs-auth
+          exit 1
+        fi
+
+        url="$(sed -n 's/^CI_SERVER_URL=//p' ${config.age.secrets.gitlab-runner-token.path} | sed -n '1p')"
+        case "$url" in
+          http://* | https://*) ;;
+          *)
+            echo misconfigured
+            exit 1
+            ;;
+        esac
+
+        if ! ip netns exec ${namespace} curl --silent --show-error --max-time 10 --output /dev/null "$url"; then
+          echo unreachable
+          exit 1
+        fi
+
+        echo active
+      '';
+    };
+
     runnerMetricsPort = 9252;
 
     jobMetrics = pkgs.writeShellApplication {
-      name = "${ciName}-job-metrics";
+      name = "${namespace}-job-metrics";
       runtimeInputs = with pkgs; [coreutils curl gawk jq];
       text = ''
         metrics_url="http://127.0.0.1:${toString runnerMetricsPort}/metrics"
@@ -331,6 +675,32 @@ in {
     lib.mkIf tokenAvailable {
       age.secrets.gitlab-runner-token.file = tokenFile;
 
+      networking.nat = {
+        enable = true;
+        internalInterfaces = [hostInterface];
+      };
+
+      networking.firewall.interfaces.${hostInterface}.allowedTCPPorts = [nixCacheProxyPort];
+
+      # The mesh proxy normally listens only on the host's loopback interface.
+      # Expose it on the CI veth so containers can use it without access to the
+      # host network namespace or the host's other services.
+      services.nginx.virtualHosts.nix-cache-mesh.listen = lib.mkAfter [
+        {
+          addr = hostAddress;
+          port = nixCacheProxyPort;
+        }
+      ];
+      systemd.services.nginx = {
+        requires = ["${namespace}-netns.service"];
+        after = ["${namespace}-netns.service"];
+      };
+
+      environment.systemPackages = [
+        submitAuth
+        vpnStatus
+      ];
+
       virtualisation.podman.enable = true;
 
       users.groups.gitlab-runner = {};
@@ -341,6 +711,7 @@ in {
       };
 
       systemd.tmpfiles.rules = [
+        "d ${runtimeDir} 0700 root root -"
         "d ${podmanRuntimeDir} 0750 root gitlab-runner -"
         "d ${runnerBuildDir} 0750 gitlab-runner gitlab-runner -"
         "d ${runnerCacheDir} 0750 root gitlab-runner -"
@@ -360,8 +731,46 @@ in {
         "d ${nixTmpDir} 0750 gitlab-runner gitlab-runner -"
       ];
 
-      systemd.sockets."${ciName}-podman" = {
+      systemd.services."${namespace}-netns" = {
+        description = "Network namespace for University VPN CI traffic";
+        wantedBy = ["multi-user.target"];
+        before = ["${namespace}-vpn.service" "${namespace}-podman.service" "gitlab-runner.service"];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${lib.getExe namespaceSetup} start";
+          ExecStop = "${lib.getExe namespaceSetup} stop";
+        };
+      };
+
+      systemd.services."${namespace}-vpn" = {
+        description = "University of Utah VPN for GitLab Runner";
+        # VPN authentication is ephemeral and must only be consumed by an
+        # explicit authentication renewal, not by nixos-rebuild activation.
+        restartIfChanged = false;
+        requires = ["${namespace}-netns.service"];
+        wants = ["network-online.target"];
+        after = ["${namespace}-netns.service" "network-online.target"];
+        serviceConfig = {
+          Type = "simple";
+          ExecStart = lib.getExe vpnStart;
+          NetworkNamespacePath = "/run/netns/${namespace}";
+          # A SAML cookie can expire while the runner is down. Keep a transient
+          # authentication failure out of the failed-unit set during boot or
+          # activation; submitting fresh authentication restarts this unit
+          # immediately rather than waiting for the retry delay.
+          Restart = "on-failure";
+          RestartSec = "5min";
+          KillMode = "mixed";
+          TimeoutStopSec = "20s";
+        };
+      };
+
+      systemd.sockets."${namespace}-podman" = {
         description = "Docker-compatible Podman API socket for GitLab CI";
+        # Socket units are ordered before basic.target. Depending on the VPN here
+        # creates sockets.target -> VPN -> basic.target -> sockets.target. Keep the
+        # socket passive; the activated Podman service enforces the VPN dependency.
         listenStreams = [podmanSocket];
         socketConfig = {
           SocketMode = "0660";
@@ -371,12 +780,22 @@ in {
         };
       };
 
-      systemd.services."${ciName}-podman" = {
+      systemd.services."${namespace}-podman" = {
         description = "Storage-backed Podman API service for GitLab CI";
         restartIfChanged = false;
-        requires = ["${ciName}-podman.socket"];
-        after = ["${ciName}-podman.socket"] ++ storageMountUnits;
-        bindsTo = storageMountUnits;
+        requires = [
+          "${namespace}-netns.service"
+          "${namespace}-vpn.service"
+          "${namespace}-podman.socket"
+        ];
+        after =
+          [
+            "${namespace}-netns.service"
+            "${namespace}-vpn.service"
+            "${namespace}-podman.socket"
+          ]
+          ++ storageMountUnits;
+        bindsTo = ["${namespace}-vpn.service"] ++ storageMountUnits;
         unitConfig.RequiresMountsFor = [podmanDataDir];
         path = with pkgs; [iproute2 iptables kmod];
         environment = {
@@ -395,6 +814,8 @@ in {
               --network-config-dir=${podmanNetworkDir} \
               system service --time=0
           '';
+          NetworkNamespacePath = "/run/netns/${namespace}";
+          BindReadOnlyPaths = ["${runtimeDir}/resolv.conf:/etc/resolv.conf"];
           Delegate = true;
           KillMode = "mixed";
           Restart = "on-failure";
@@ -405,11 +826,11 @@ in {
         };
       };
 
-      systemd.services."${ciName}-podman-setup" = {
+      systemd.services."${namespace}-podman-setup" = {
         description = "Prepare the persistent Nix CI container store";
         restartIfChanged = false;
-        requires = ["${ciName}-podman.service"];
-        after = ["${ciName}-podman.service"];
+        requires = ["${namespace}-podman.service"];
+        after = ["${namespace}-podman.service"];
         bindsTo = storageMountUnits;
         unitConfig.RequiresMountsFor = [containerNixDir];
         serviceConfig = {
@@ -423,8 +844,8 @@ in {
       services.gitlab-runner = {
         enable = true;
         settings.concurrent = 1;
-        # Host loopback: reachable by the metrics watcher, but not by job
-        # containers. The same listener also serves /debug/pprof.
+        # Loopback inside the CI namespace: reachable by the watcher below, but
+        # not by job containers. The same listener also serves /debug/pprof.
         settings.listen_address = "127.0.0.1:${toString runnerMetricsPort}";
         services."${hostName}-nix" = {
           authenticationTokenConfigFile = config.age.secrets.gitlab-runner-token.path;
@@ -443,6 +864,7 @@ in {
             "${containerNixDir}/store:/nix/store"
             "${containerNixDir}/db:/nix/var/nix/db"
             "${gitlabCacheDir}:${gitlabCacheDir}"
+            "${runnerBuildDir}:${runnerBuildDir}"
             "${cargoTargetDir}:${cargoTargetDir}"
             "${androidCargoTargetDir}:${androidCargoTargetDir}"
             "${cargoHomeDir}:${cargoHomeDir}"
@@ -482,16 +904,22 @@ in {
       system.build.uofuCiSupport = pkgs.symlinkJoin {
         name = "uofu-ci-support";
         paths = [
+          namespaceSetup
+          vpnStart
           podmanSetup
+          submitAuth
+          vpnStatus
         ];
       };
 
-      systemd.services."${ciName}-job-metrics" = {
+      systemd.services."${namespace}-job-metrics" = {
         description = "Export GitLab Runner job activity for node_exporter";
         wantedBy = ["multi-user.target"];
-        after = ["systemd-tmpfiles-setup.service"];
+        requires = ["${namespace}-netns.service"];
+        after = ["${namespace}-netns.service" "systemd-tmpfiles-setup.service"];
         serviceConfig = {
           ExecStart = lib.getExe jobMetrics;
+          NetworkNamespacePath = "/run/netns/${namespace}";
           DynamicUser = true;
           SupplementaryGroups = ["node-exporter" "gitlab-runner"];
           ReadWritePaths = [nodeExporterTextfileDir];
@@ -501,19 +929,30 @@ in {
       };
 
       systemd.services.gitlab-runner = {
+        # Authentication explicitly starts the runner. Keep rebuild activation
+        # from restarting an active stack with an expired SAML cookie; the next
+        # authentication renewal restarts every service with the new generation.
+        wantedBy = lib.mkForce [];
+        restartIfChanged = false;
         requires = [
-          "${ciName}-podman.service"
-          "${ciName}-podman-setup.service"
+          "${namespace}-netns.service"
+          "${namespace}-vpn.service"
+          "${namespace}-podman.service"
+          "${namespace}-podman-setup.service"
         ];
         after =
           [
-            "${ciName}-podman.service"
-            "${ciName}-podman-setup.service"
+            "${namespace}-netns.service"
+            "${namespace}-vpn.service"
+            "${namespace}-podman.service"
+            "${namespace}-podman-setup.service"
           ]
           ++ storageMountUnits;
-        bindsTo = ["${ciName}-podman.service"] ++ storageMountUnits;
+        bindsTo = ["${namespace}-vpn.service" "${namespace}-podman.service"] ++ storageMountUnits;
         unitConfig.RequiresMountsFor = [runnerBuildDir runnerCacheDir];
         serviceConfig = {
+          NetworkNamespacePath = "/run/netns/${namespace}";
+          BindReadOnlyPaths = ["${runtimeDir}/resolv.conf:/etc/resolv.conf"];
           # A stable account is required to access the dedicated Podman socket.
           DynamicUser = lib.mkForce false;
           User = "gitlab-runner";
