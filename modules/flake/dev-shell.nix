@@ -7,7 +7,7 @@
   }: let
     colmena = inputs.colmena.packages.${system}.colmena;
 
-    fleetTreeRenderer = pkgs.writeText "fleet-tree.py" ''
+    fleetTreeRenderer = pkgs.writers.writePython3Bin "fleet-tree-renderer" {} ''
       import json
       import sys
 
@@ -67,9 +67,9 @@
 
     fleetTree = pkgs.writeShellApplication {
       name = "fleet-tree";
-      runtimeInputs = [pkgs.nix pkgs.python3];
+      runtimeInputs = [pkgs.nix];
       text = ''
-        nix eval --json path:.#fleetDebug | python3 ${fleetTreeRenderer}
+        nix eval --json path:.#fleetDebug | ${lib.getExe fleetTreeRenderer}
       '';
     };
 

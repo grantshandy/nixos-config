@@ -90,7 +90,11 @@
 in {
   fleet.aspects.base.default = true;
 
-  flake.modules.nixos.base = {config, lib, ...}: {
+  flake.modules.nixos.base = {
+    config,
+    lib,
+    ...
+  }: {
     imports = [
       inputs.agenix.nixosModules.default
       identityModule

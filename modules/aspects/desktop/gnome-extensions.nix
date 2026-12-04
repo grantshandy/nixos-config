@@ -7,9 +7,11 @@
       blur-my-shell # make overview background blurred background image. Very nice.
       just-perfection
       (pip-on-top.overrideAttrs (old: {
-        postPatch = (old.postPatch or "") + ''
-          substituteInPlace metadata.json --replace-fail '"50"' '"50", "51"'
-        '';
+        postPatch =
+          (old.postPatch or "")
+          + ''
+            substituteInPlace metadata.json --replace-fail '"50"' '"50", "51"'
+          '';
       }))
     ];
   in {

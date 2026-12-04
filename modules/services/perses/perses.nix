@@ -173,7 +173,6 @@ in {
     }: let
       dns = config.identity.homelab.dns;
 
-
       monitoredHosts =
         hosts
         |> lib.filterAttrs (_: host: host.tailscale.enable)

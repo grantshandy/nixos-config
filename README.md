@@ -227,8 +227,10 @@ flowchart LR
 
     subgraph radon["Radon · media"]
         lidarr["Lidarr + Tubifarry"]
-        slskd["slskd"]
-        navidrome["Navidrome"]
+        subgraph mediaVM["radon-media microVM"]
+            slskd["slskd"]
+            navidrome["Navidrome"]
+        end
         immich["Immich"]
         subgraph pool["Media pool"]
             downloads[("Download staging")]

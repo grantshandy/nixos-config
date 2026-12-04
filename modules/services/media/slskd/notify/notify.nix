@@ -109,6 +109,10 @@ in {
       '';
     };
 
+    webhookReceiver = pkgs.writers.writePython3Bin "slskd-upload-notify-receiver" {} (
+      builtins.readFile ./slskd-upload-notify-receiver.py
+    );
+
     flushUploads = pkgs.writeShellApplication {
       name = "slskd-upload-notify-flush";
       runtimeInputs = with pkgs; [coreutils curl jq util-linux];
@@ -179,8 +183,22 @@ in {
 
     networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ntfyPort];
 
-    systemd.services.slskd.serviceConfig = {
-      StateDirectory = [notifyStateDirectory];
+    users.users.slskd = {
+      isSystemUser = true;
+      group = "slskd";
+    };
+    users.groups.slskd = {};
+
+    systemd.services.slskd-upload-notify-receiver = {
+      description = "Receive slskd upload webhooks from the microVM";
+      wantedBy = ["multi-user.target"];
+      serviceConfig = {
+        User = "slskd";
+        Group = "slskd";
+        StateDirectory = [notifyStateDirectory];
+        ExecStart = "${lib.getExe webhookReceiver} ${lib.getExe uploadHook}";
+        Restart = "on-failure";
+      };
     };
 
     # Re-pushes the current cumulative counts on a timer (with no new upload
@@ -213,11 +231,6 @@ in {
       };
     };
 
-    services.slskd.settings.integrations.scripts.upload-notify = {
-      on = ["UploadFileComplete"];
-      run.executable = lib.getExe uploadHook;
-    };
-
     systemd.services.slskd-notify-flush = {
       description = "Publish completed slskd upload batches to ntfy";
       after = ["ntfy-sh.service"];
@@ -226,6 +239,7 @@ in {
         Type = "oneshot";
         User = "slskd";
         Group = "slskd";
+        StateDirectory = [notifyStateDirectory];
         ExecStart = lib.getExe flushUploads;
       };
     };
@@ -259,15 +273,9 @@ in {
     pkgs,
     ...
   }: let
-    subscriber = pkgs.writeTextFile {
-      name = "slskd-upload-notify-subscribe-python";
-      destination = "/bin/slskd-upload-notify-subscribe-python";
-      executable = true;
-      text = lib.replaceStrings
-        ["#!/usr/bin/env python3"]
-        ["#!${lib.getExe pkgs.python3}"]
-        (builtins.readFile ./slskd-upload-notify-subscribe.py);
-    };
+    subscriber = pkgs.writers.writePython3Bin "slskd-upload-notify-subscribe-python" {} (
+      builtins.readFile ./slskd-upload-notify-subscribe.py
+    );
 
     desktopSubscriber = pkgs.writeShellApplication {
       name = "slskd-upload-notify-subscribe";

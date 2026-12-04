@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Download and atomically install sapics/ip-location-db's IPv4 city MMDB."""
 
 import argparse

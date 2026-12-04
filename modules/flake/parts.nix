@@ -4,6 +4,7 @@
 {
   config,
   inputs,
+  lib,
   ...
 }: {
   imports = [inputs.flake-parts.flakeModules.modules];
@@ -12,5 +13,16 @@
 
   # Lets the registry be inspected without building a system, e.g.
   #   nix eval .#fleet.services --apply builtins.attrNames
-  flake.fleet = config.fleet;
+  # Guest modules are Nix functions, so publish only serializable VM metadata.
+  # The internal registry still carries the modules used by the host assembler.
+  flake.fleet =
+    config.fleet
+    // {
+      microvms =
+        lib.mapAttrs (_: vm: {
+          inherit (vm) host unit virtiofsUnit service virtiofsService guestGateway;
+          moduleCount = lib.length vm.modules;
+        })
+        config.fleet.microvms;
+    };
 }

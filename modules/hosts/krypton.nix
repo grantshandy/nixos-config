@@ -27,7 +27,11 @@ in {
     inherit extraStorageRoot;
   };
 
-  flake.modules.nixos.krypton = {lib, modulesPath, ...}: {
+  flake.modules.nixos.krypton = {
+    lib,
+    modulesPath,
+    ...
+  }: {
     imports = [
       (modulesPath + "/profiles/minimal.nix")
       (import ./_hardware/krypton.nix {inherit extraStorageRoot;})

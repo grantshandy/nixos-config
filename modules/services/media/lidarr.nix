@@ -6,6 +6,7 @@
   uid = 986;
   media = config.fleet.media;
   service = config.fleet.services.Lidarr;
+  mediaVm = config.fleet.microvms.radon-media;
 in {
   fleet.services.Lidarr = {
     host = media.host;
@@ -90,7 +91,7 @@ in {
     systemd.services.podman-lidarr = {
       wantedBy = [config.mediaPool.deviceUnit];
       requires = ["lidarr-tubifarry.service"];
-      after = [config.mediaPool.mountUnit "lidarr-tubifarry.service" "slskd.service"];
+      after = [config.mediaPool.mountUnit "lidarr-tubifarry.service" mediaVm.unit];
       bindsTo = [config.mediaPool.mountUnit];
       unitConfig.RequiresMountsFor = [
         media.lidarrConfig

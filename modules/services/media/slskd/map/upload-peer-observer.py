@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Export privacy-preserving geographic cells for the peers slskd uploads to.
 
 slskd calls this over HTTP for every completed upload (an `UploadFileComplete`

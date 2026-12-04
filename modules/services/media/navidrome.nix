@@ -2,8 +2,10 @@
 {config, ...}: let
   port = 4533;
   backgroundPort = 4534;
+  vmPort = 4535;
   media = config.fleet.media;
   service = config.fleet.services.Navidrome;
+  vm = config.fleet.microvms.radon-media;
   wallpaperDir = config.fleet.wallpapers.directory;
   backgroundPath = "login-background";
 in {
@@ -15,7 +17,8 @@ in {
     description = "Navidrome music library";
     path = "/music/";
     auth = "none";
-    localProxy.port = port;
+    # The host proxy reaches the guest through a loopback-only QEMU forward.
+    localProxy.port = vmPort;
     localProxy.extraConfig = ''
       handle ${service.path}${backgroundPath} {
         reverse_proxy 127.0.0.1:${toString backgroundPort}
@@ -24,7 +27,6 @@ in {
   };
 
   flake.modules.nixos.Navidrome = {
-    config,
     lib,
     pkgs,
     ...
@@ -49,65 +51,48 @@ in {
       done
     '';
 
-    backgroundServer = pkgs.writeShellScriptBin "navidrome-background-server" ''
-      exec ${lib.getExe pkgs.python3} ${pkgs.writeText "navidrome-background-server.py" ''
-        import secrets
-        import shutil
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        from pathlib import Path
+    backgroundServer = pkgs.writers.writePython3Bin "navidrome-background-server" {flakeIgnore = ["E501"];} ''
+      import secrets
+      import shutil
+      from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+      from pathlib import Path
 
-        wallpaper_dir = Path("${wallpapers}")
-        wallpapers = tuple(
-            path
-            for path in wallpaper_dir.iterdir()
-            if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png"}
-        )
+      wallpaper_dir = Path("${wallpapers}")
+      wallpapers = tuple(
+          path
+          for path in wallpaper_dir.iterdir()
+          if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png"}
+      )
 
-        if not wallpapers:
-            raise RuntimeError(f"No wallpapers found in {wallpaper_dir}")
+      if not wallpapers:
+          raise RuntimeError(f"No wallpapers found in {wallpaper_dir}")
 
-        class BackgroundHandler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                wallpaper = secrets.choice(wallpapers)
-                content_type = "image/png" if wallpaper.suffix.lower() == ".png" else "image/jpeg"
-                self.send_response(200)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(wallpaper.stat().st_size))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                with wallpaper.open("rb") as image:
-                    shutil.copyfileobj(image, self.wfile)
 
-            def log_message(self, format, *args):
-                return
+      class BackgroundHandler(BaseHTTPRequestHandler):
+          def do_GET(self):
+              wallpaper = secrets.choice(wallpapers)
+              content_type = "image/png" if wallpaper.suffix.lower() == ".png" else "image/jpeg"
+              self.send_response(200)
+              self.send_header("Content-Type", content_type)
+              self.send_header("Content-Length", str(wallpaper.stat().st_size))
+              self.send_header("Cache-Control", "no-store")
+              self.end_headers()
+              with wallpaper.open("rb") as image:
+                  shutil.copyfileobj(image, self.wfile)
 
-        ThreadingHTTPServer(("127.0.0.1", ${toString backgroundPort}), BackgroundHandler).serve_forever()
-      ''}
+          def log_message(self, format, *args):
+              return
+
+
+      ThreadingHTTPServer(("127.0.0.1", ${toString backgroundPort}), BackgroundHandler).serve_forever()
     '';
   in {
-    networking.firewall.interfaces.tailscale0.allowedTCPPorts = [port];
-
-    users.users.navidrome.extraGroups = ["media"];
-
-    systemd.tmpfiles.rules = [
-      "d ${media.legacyMusic} 2775 navidrome media - -"
-    ];
-
-    systemd.services.navidrome = {
-      # Starting the drive's device unit after a hot-plug starts Navidrome again.
-      wantedBy = [config.mediaPool.deviceUnit];
+    systemd.services.${vm.service} = {
       wants = ["navidrome-backgrounds.service"];
-      after = [config.mediaPool.mountUnit "navidrome-backgrounds.service"];
-      bindsTo = [config.mediaPool.mountUnit];
-      unitConfig.RequiresMountsFor = [
-        media.library
-        media.navidromeData
-      ];
-      serviceConfig = {
-        Restart = "on-failure";
-        RestartSec = "5s";
-      };
+      after = ["navidrome-backgrounds.service"];
+      unitConfig.RequiresMountsFor = [media.library media.navidromeData];
     };
+    systemd.services.${vm.virtiofsService}.unitConfig.RequiresMountsFor = [media.library media.navidromeData];
 
     systemd.services.navidrome-backgrounds = {
       description = "Serve random Navidrome login backgrounds";
@@ -122,21 +107,53 @@ in {
         ProtectSystem = "strict";
       };
     };
-
-    services.navidrome = {
-      enable = true;
-      openFirewall = false;
-      settings = {
-        Address = "0.0.0.0";
-        Port = port;
-        MusicFolder = media.library;
-        DataFolder = media.navidromeData;
-        CacheFolder = "${media.navidromeData}/cache";
-        Scanner.PurgeMissing = "always";
-        CoverArtPriority = "embedded,cover.*,folder.*,front.*";
-        BaseUrl = service.basePath;
-        UILoginBackgroundUrl = "/${backgroundPath}";
-      };
-    };
   };
+
+  fleet.microvms.radon-media.modules = [
+    ({lib, ...}: {
+      networking.firewall.allowedTCPPorts = [port];
+      users.users.navidrome.extraGroups = ["media"];
+      microvm = {
+        forwardPorts = [
+          {
+            host.address = "127.0.0.1";
+            host.port = vmPort;
+            guest.port = port;
+          }
+        ];
+        shares = [
+          {
+            proto = "virtiofs";
+            tag = "music";
+            source = media.library;
+            mountPoint = media.library;
+            readOnly = true;
+          }
+        ];
+        volumes = lib.mkBefore [
+          {
+            image = "navidrome-data.img";
+            mountPoint = "/var/lib/navidrome";
+            size = 4096;
+          }
+        ];
+      };
+
+      services.navidrome = {
+        enable = true;
+        openFirewall = false;
+        settings = {
+          Address = "0.0.0.0";
+          Port = port;
+          MusicFolder = media.library;
+          DataFolder = "/var/lib/navidrome";
+          CacheFolder = "/var/lib/navidrome/cache";
+          Scanner.PurgeMissing = "always";
+          CoverArtPriority = "embedded,cover.*,folder.*,front.*";
+          BaseUrl = service.basePath;
+          UILoginBackgroundUrl = "/${backgroundPath}";
+        };
+      };
+    })
+  ];
 }

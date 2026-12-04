@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 import json
 import os
 import pathlib
@@ -10,7 +9,9 @@ import urllib.parse
 import urllib.request
 
 endpoint = sys.argv[1]
-state_home = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state"))
+state_home = pathlib.Path(
+    os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local/state")
+)
 state_dir = state_home / "slskd-notify"
 cursor_file = state_dir / "cursor"
 state_dir.mkdir(parents=True, exist_ok=True)

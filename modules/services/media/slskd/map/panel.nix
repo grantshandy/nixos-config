@@ -1,7 +1,12 @@
 # Upload geography: collect slskd peer locations and provide the Perses map panel.
-{config, lib, ...}: let
+{
+  config,
+  lib,
+  ...
+}: let
   media = config.fleet.media;
   service = config.fleet.services.slskd;
+  mediaVm = config.fleet.microvms.radon-media;
   nodeExporterTextfileDir = config.fleet.monitoring.textfileDir;
   webPort = 5030;
   # Loopback only: slskd sends upload events to the observer on this host.
@@ -23,29 +28,14 @@ in {
     peerObserverApi = "http://127.0.0.1:${toString webPort}${service.basePath}";
     ipLocationUrl = "https://github.com/sapics/ip-location-db/releases/download/latest/geolite2-city-ipv4.mmdb";
     ipLocationChecksumUrl = "https://github.com/sapics/ip-location-db/releases/download/checksum/geolite2-city-ipv4.mmdb.sha256";
-    python = pkgs.python314.withPackages (ps: [ps.maxminddb]);
-
     pythonProgram = name: source:
-      pkgs.writeTextFile {
-        inherit name;
-        destination = "/bin/${name}";
-        executable = true;
-        text =
-          lib.replaceStrings
-          ["#!/usr/bin/env python3"]
-          ["#!${lib.getExe python}"]
-          (builtins.readFile source);
-      };
+      pkgs.writers.writePython3Bin name {
+        libraries = [pkgs.python3Packages.maxminddb];
+        flakeIgnore = ["E501" "W503"];
+      } (builtins.readFile source);
     ipLocationUpdater = pythonProgram "update-ip-location-db" ./ip-location-db-update.py;
     peerObserver = pythonProgram "upload-peer-observer" ./upload-peer-observer.py;
   in {
-    services.slskd.settings.integrations.webhooks.upload-peer-geo = {
-      on = ["UploadFileComplete"];
-      call.url = "http://127.0.0.1:${toString peerObserverPort}/";
-      timeout = 5000;
-      retry.attempts = 3;
-    };
-
     # Remove textfiles left by the retired conntrack-based observer.
     systemd.tmpfiles.rules = [
       "r ${nodeExporterTextfileDir}/slskd-peer-observer.prom"
@@ -88,7 +78,7 @@ in {
     systemd.services.slskd-upload-peer-observer = {
       description = "Export geographic cells for the peers slskd uploads to";
       wantedBy = ["multi-user.target"];
-      after = ["slskd.service" "ip-location-db-update.service"];
+      after = [mediaVm.unit "ip-location-db-update.service"];
       serviceConfig = {
         ExecStart = "${lib.getExe peerObserver} --listen 127.0.0.1:${toString peerObserverPort} --api ${peerObserverApi} --service slskd --database ${ipLocationDatabase} --state ${peerObserverState} --metrics ${peerObserverMetrics}";
         DynamicUser = true;
