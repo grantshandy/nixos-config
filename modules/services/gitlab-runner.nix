@@ -204,7 +204,7 @@ in {
     podmanNetworkDir = "${podmanDataDir}/networks";
     podmanTmpDir = "${podmanRuntimeDir}/tmp";
     legacyPodmanTmpDir = "${runnerCacheDir}/podman-tmp";
-    containerNixDir = "${runnerCacheDir}/nix-container";
+    imageProfileRoot = "${runnerCacheDir}/nix-image-profile-${builtins.substring 7 12 nixImageDigest}";
     podmanSocket = "${podmanRuntimeDir}/podman.sock";
     podmanRunRoot = "${podmanRuntimeDir}/storage";
     podmanPackage = config.virtualisation.podman.package;
@@ -235,8 +235,6 @@ in {
     };
     nixImageDigest = "sha256:a3b3e3eb3883e5af5327757c5304c0093426a0d11c58a9056df46cfefe30319e";
     nixImage = "nixos/nix@${nixImageDigest}";
-    nixSeedMarker = ".uofu-ci-store-db-seeded-${builtins.substring 7 12 nixImageDigest}";
-    legacyNixSeedMarker = ".uofu-ci-seeded-${builtins.substring 7 12 nixImageDigest}";
     cargoTargetDir = "${runnerCacheDir}/auxq-cargo-target";
     androidCargoTargetDir = "${runnerCacheDir}/auxq-android-cargo-target";
     cargoHomeDir = "${runnerCacheDir}/auxq-cargo-home";
@@ -428,7 +426,7 @@ in {
 
     podmanSetup = pkgs.writeShellApplication {
       name = "${namespace}-podman-setup";
-      runtimeInputs = [pkgs.coreutils pkgs.findutils podmanPackage];
+      runtimeInputs = [pkgs.coreutils pkgs.nix podmanPackage];
       text = ''
         podman=(podman --remote --url unix://${podmanSocket})
 
@@ -436,40 +434,27 @@ in {
           "''${podman[@]}" pull ${nixImage}
         fi
 
-        # Persist the store and its validity database without replacing all of
-        # /nix. A whole-/nix mount hides the image-owned profiles that provide
-        # sh and the basic tools GitLab Runner needs before the job can begin.
-        # Re-seed when the pinned image changes so its profile targets are
-        # guaranteed to exist in the persistent store.
-        if [ ! -e ${containerNixDir}/${nixSeedMarker} ]; then
-          if {
-            [ -e ${containerNixDir}/${legacyNixSeedMarker} ] ||
-            [ -e ${containerNixDir}/.uofu-ci-seeded ]
-          } && [ -d ${containerNixDir}/store ] && [ -d ${containerNixDir}/var/nix/db ]; then
-            # Migrate the previous whole-/nix layout without discarding its cache.
-            mv ${containerNixDir}/var/nix/db ${containerNixDir}/db
-            rm -rf ${containerNixDir}/var
-            touch ${containerNixDir}/${nixSeedMarker}
-          else
-            find ${containerNixDir} -mindepth 1 -delete
-            "''${podman[@]}" run --rm \
-              --entrypoint /bin/sh \
-              --volume ${containerNixDir}:/ci-nix \
-              ${nixImage} \
-              -euc '
-                cp -a /nix/store /ci-nix/store
-                cp -a /nix/var/nix/db /ci-nix/db
-                touch /ci-nix/${nixSeedMarker}
-              '
-          fi
+        # Keep the image's profile closure available when the host store is
+        # mounted over the image store. Importing through the host daemon avoids
+        # a second database and deduplicates paths already on the host.
+        image_profile="$("''${podman[@]}" run --rm --entrypoint /bin/sh ${nixImage} \
+          -c 'readlink -f /nix/var/nix/profiles/default')"
+        if [ ! -e "$image_profile" ]; then
+          # The quoted command runs in the image, not in this setup script.
+          # shellcheck disable=SC2016
+          "''${podman[@]}" run --rm --entrypoint /bin/sh ${nixImage} \
+            -c 'nix-store --export $(nix-store --query --requisites /nix/var/nix/profiles/default)' \
+            | nix-store --import >/dev/null
         fi
+        nix-store --realise --add-root ${imageProfileRoot} "$image_profile" >/dev/null
 
         "''${podman[@]}" run --rm \
           --entrypoint /bin/sh \
-          --volume ${containerNixDir}/store:/nix/store \
-          --volume ${containerNixDir}/db:/nix/var/nix/db \
+          --volume /nix/store:/nix/store:ro \
+          --volume /nix/var/nix/daemon-socket:/nix/var/nix/daemon-socket \
+          --env NIX_REMOTE=daemon \
           ${nixImage} \
-          -euc 'command -v sh grep mkdir nix >/dev/null; nix --extra-experimental-features nix-command store verify --all --no-contents --no-trust'
+          -euc 'command -v sh grep mkdir nix >/dev/null; nix --extra-experimental-features nix-command store ping'
       '';
     };
 
@@ -719,7 +704,6 @@ in {
         "d ${podmanDataDir} 0700 root root -"
         "d ${podmanNetworkDir} 0700 root root -"
         "d ${podmanTmpDir} 0700 root root -"
-        "d ${containerNixDir} 0755 root root -"
         "d ${cargoTargetDir} 0750 gitlab-runner gitlab-runner -"
         "d ${androidCargoTargetDir} 0750 gitlab-runner gitlab-runner -"
         "d ${cargoHomeDir} 0750 gitlab-runner gitlab-runner -"
@@ -827,12 +811,12 @@ in {
       };
 
       systemd.services."${namespace}-podman-setup" = {
-        description = "Prepare the persistent Nix CI container store";
-        restartIfChanged = false;
+        description = "Prepare the host Nix store for GitLab CI containers";
+        restartIfChanged = true;
         requires = ["${namespace}-podman.service"];
         after = ["${namespace}-podman.service"];
         bindsTo = storageMountUnits;
-        unitConfig.RequiresMountsFor = [containerNixDir];
+        unitConfig.RequiresMountsFor = [runnerCacheDir "/nix/store" "/nix/var/nix/daemon-socket"];
         serviceConfig = {
           Type = "oneshot";
           ExecStart = lib.getExe podmanSetup;
@@ -859,10 +843,10 @@ in {
           dockerImage = nixImage;
           dockerPullPolicy = "if-not-present";
           dockerVolumes = [
-            # Preserve the image's /nix profiles while sharing its expensive
-            # store contents and validity database across jobs.
-            "${containerNixDir}/store:/nix/store"
-            "${containerNixDir}/db:/nix/var/nix/db"
+            # The image profile is rooted in the host store by podman-setup.
+            # All job builds use the host daemon and its single store database.
+            "/nix/store:/nix/store:ro"
+            "/nix/var/nix/daemon-socket:/nix/var/nix/daemon-socket"
             "${gitlabCacheDir}:${gitlabCacheDir}"
             "${runnerBuildDir}:${runnerBuildDir}"
             "${cargoTargetDir}:${cargoTargetDir}"
@@ -875,13 +859,13 @@ in {
             "${nixTmpDir}:${nixTmpDir}"
           ];
           environmentVariables = {
+            NIX_REMOTE = "daemon";
             NIX_CONFIG = ''
               experimental-features = nix-command flakes pipe-operators
               substituters = ${lib.concatStringsSep " " ciSubstituters}
               trusted-public-keys = ${lib.concatStringsSep " " ciTrustedPublicKeys}
               fallback = true
               sandbox = false
-              build-dir = ${nixBuildDir}
             '';
             AUXQ_CI_CARGO_TARGET_DIR = cargoTargetDir;
             AUXQ_CI_ANDROID_CARGO_TARGET_DIR = androidCargoTargetDir;
