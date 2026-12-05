@@ -19,159 +19,36 @@ in {
     pkgs,
     ...
   }: let
+    notifyEnvironment = {
+      NOTIFY_SPOOL_DIR = notifySpoolDir;
+      MEDIA_HOST = media.host;
+      VICTORIA_METRICS_URL = victoriaMetricsUrl;
+      NOTIFY_IDLE_SECONDS = toString notifyIdleSeconds;
+      NTFY_TOPIC = ntfyTopic;
+      NTFY_URL = ntfyUrl;
+      RECORD_UPLOAD_METRIC = lib.getExe recordUploadMetric;
+    };
+
     recordUploadMetric = pkgs.writeShellApplication {
       name = "slskd-record-upload-metric";
       runtimeInputs = with pkgs; [coreutils curl jq util-linux];
-      text = ''
-        bytes="''${1:-}"
-        state="${notifySpoolDir}/upload-metrics.json"
-        lock="${notifySpoolDir}/upload-metrics.lock"
-
-        if [[ -n "$bytes" ]]; then
-          [[ "$bytes" =~ ^[0-9]+$ ]]
-        fi
-        exec 9>"$lock"
-        flock 9
-
-        if [[ -s "$state" ]]; then
-          current="$(cat "$state")"
-        else
-          current='{"files":0,"bytes":0}'
-        fi
-
-        if [[ -n "$bytes" ]]; then
-          next="$(jq --argjson bytes "$bytes" \
-            '.files = ((.files // 0) + 1) | .bytes = ((.bytes // 0) + $bytes)' \
-            <<<"$current")"
-        else
-          next="$current"
-        fi
-
-        state_tmp="$(mktemp --tmpdir=${notifySpoolDir} .upload-metrics.json.XXXXXX)"
-        printf '%s\n' "$next" > "$state_tmp"
-        mv --force "$state_tmp" "$state"
-
-        # Pushed straight into VictoriaMetrics so the event shows up on the
-        # dashboard immediately, instead of waiting for the next scrape. A
-        # transient failure here (e.g. VictoriaMetrics not reachable yet
-        # during a rolling deploy) is logged but not fatal -- the local
-        # upload-metrics.json state above is already durable, and the next
-        # successful push carries the correct cumulative totals forward.
-        if ! printf '%s\n' \
-          "slskd_upload_files_total{host=\"${media.host}\"} $(jq --raw-output .files <<<"$next")" \
-          "slskd_upload_bytes_total{host=\"${media.host}\"} $(jq --raw-output .bytes <<<"$next")" \
-          | curl --silent --show-error --fail --max-time 5 \
-              --data-binary @- \
-              "${victoriaMetricsUrl}/api/v1/import/prometheus"
-        then
-          echo "warning: failed to push slskd upload metrics to VictoriaMetrics" >&2
-        fi
-      '';
+      text = builtins.readFile ./record-upload-metric.sh;
     };
 
     uploadHook = pkgs.writeShellApplication {
       name = "slskd-upload-notify-hook";
       runtimeInputs = with pkgs; [coreutils jq util-linux];
-      text = ''
-        logger --tag slskd-upload-notify "received UploadFileComplete event"
-
-        line="$(${lib.getExe pkgs.jq} -e -c '
-          . as $event
-          | ($event.transfer.filename // $event.remoteFilename // $event.localFilename)
-          | gsub("\\\\"; "/")
-          | split("/") as $parts
-          | ($parts[-1] | sub("\\.[^.]+$"; "")) as $song
-          | ($parts[0:-1]) as $dirs
-          | ($dirs[-1] // "Unknown album") as $leaf
-          | {
-              user: $event.transfer.username,
-              song: $song,
-              album: (
-                if ($leaf | test("^(cd|dis[ck])[ _-]?[0-9]+$"; "i"))
-                then ($dirs[-2] // $leaf)
-                else $leaf
-                end
-              ),
-              bytes: ($event.transfer.bytesTransferred // $event.transfer.size)
-            }
-        ' <<<"$SLSKD_SCRIPT_DATA")"
-
-        key="$(printf '%s\0%s' \
-          "$(printf '%s' "$line" | jq -r .user)" \
-          "$(printf '%s' "$line" | jq -r .album)" \
-          | sha256sum | cut -c1-20)"
-        printf '%s\n' "$line" >> "${notifySpoolDir}/$key.jsonl"
-        logger --tag slskd-upload-notify -- "spooled $key: $(printf '%s' "$line" | jq -r '"\(.song) from \(.album) — \(.bytes) bytes to \(.user)"')"
-
-        if ! ${lib.getExe recordUploadMetric} "$(printf '%s' "$line" | jq --raw-output .bytes)"; then
-          logger --tag slskd-upload-notify --priority warning "failed to update upload metrics"
-        fi
-      '';
+      text = builtins.readFile ./upload-notify-hook.sh;
     };
 
     webhookReceiver = pkgs.writers.writePython3Bin "slskd-upload-notify-receiver" {} (
-      builtins.readFile ./slskd-upload-notify-receiver.py
+      builtins.readFile ./notify-receiver.py
     );
 
     flushUploads = pkgs.writeShellApplication {
       name = "slskd-upload-notify-flush";
       runtimeInputs = with pkgs; [coreutils curl jq util-linux];
-      text = ''
-        cd ${notifySpoolDir}
-        now="$(date +%s)"
-
-        for file in *.jsonl; do
-          [[ -e "$file" ]] || continue
-          (( now - $(stat -c %Y "$file") >= ${toString notifyIdleSeconds} )) || continue
-
-          sending="$file.sending"
-          mv "$file" "$sending"
-          logger --tag slskd-upload-notify -- "publishing batch $sending after ${toString notifyIdleSeconds}s idle"
-
-          if jq -s --arg topic ${lib.escapeShellArg ntfyTopic} '
-            def human_size:
-              if . >= 1073741824 then
-                "\((. / 107374182.4 | round) / 10) GiB"
-              elif . >= 1048576 then
-                "\((. / 104857.6 | round) / 10) MiB"
-              elif . >= 1024 then
-                "\((. / 102.4 | round) / 10) KiB"
-              else
-                "\(.) B"
-              end;
-            (map(.bytes) | add) as $bytes
-            | {
-                topic: $topic,
-                title: (
-                  if length == 1
-                  then "Uploaded \(.[0].song)"
-                  else "Uploaded \(.[0].album)"
-                  end
-                ),
-                message: (
-                  if length == 1
-                  then "Album: \(.[0].album) • \($bytes | human_size) sent to \(.[0].user)"
-                  else "\(length) files • \($bytes | human_size) sent to \(.[0].user)"
-                  end
-                ),
-                tags: ["arrow_up", "musical_note"]
-              }
-          ' "$sending" \
-            | curl --fail --silent --show-error \
-                --header 'Content-Type: application/json' \
-                --data-binary @- \
-                ${lib.escapeShellArg ntfyUrl}
-          then
-            logger --tag slskd-upload-notify -- "published batch $sending"
-            rm "$sending"
-          else
-            # Keep failed deliveries in the spool for the next timer tick.
-            cat "$sending" >> "$file"
-            rm "$sending"
-            exit 1
-          fi
-        done
-      '';
+      text = builtins.readFile ./upload-notify-flush.sh;
     };
   in {
     assertions = [
@@ -192,6 +69,7 @@ in {
     systemd.services.slskd-upload-notify-receiver = {
       description = "Receive slskd upload webhooks from the microVM";
       wantedBy = ["multi-user.target"];
+      environment = notifyEnvironment;
       serviceConfig = {
         User = "slskd";
         Group = "slskd";
@@ -212,6 +90,7 @@ in {
       wantedBy = ["multi-user.target"];
       wants = ["network-online.target"];
       after = ["systemd-tmpfiles-setup.service" "network-online.target"];
+      environment = notifyEnvironment;
       serviceConfig = {
         Type = "oneshot";
         User = "slskd";
@@ -235,6 +114,7 @@ in {
       description = "Publish completed slskd upload batches to ntfy";
       after = ["ntfy-sh.service"];
       wants = ["ntfy-sh.service"];
+      environment = notifyEnvironment;
       serviceConfig = {
         Type = "oneshot";
         User = "slskd";
@@ -274,16 +154,8 @@ in {
     ...
   }: let
     subscriber = pkgs.writers.writePython3Bin "slskd-upload-notify-subscribe-python" {} (
-      builtins.readFile ./slskd-upload-notify-subscribe.py
+      builtins.readFile ./notify-subscribe.py
     );
-
-    desktopSubscriber = pkgs.writeShellApplication {
-      name = "slskd-upload-notify-subscribe";
-      runtimeInputs = [pkgs.libnotify];
-      text = ''
-        exec ${lib.getExe subscriber} ${lib.escapeShellArg "${ntfyUrl}/${ntfyTopic}/json"}
-      '';
-    };
   in {
     assertions = [
       {
@@ -298,7 +170,8 @@ in {
       partOf = ["graphical-session.target"];
       after = ["graphical-session.target"];
       serviceConfig = {
-        ExecStart = lib.getExe desktopSubscriber;
+        ExecStart = "${lib.getExe subscriber} ${lib.escapeShellArg "${ntfyUrl}/${ntfyTopic}/json"}";
+        Environment = "PATH=${lib.makeBinPath [pkgs.libnotify]}";
         Restart = "always";
         RestartSec = 10;
       };

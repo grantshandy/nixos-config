@@ -50,42 +50,6 @@ in {
           "$out/$filename"
       done
     '';
-
-    backgroundServer = pkgs.writers.writePython3Bin "navidrome-background-server" {flakeIgnore = ["E501"];} ''
-      import secrets
-      import shutil
-      from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-      from pathlib import Path
-
-      wallpaper_dir = Path("${wallpapers}")
-      wallpapers = tuple(
-          path
-          for path in wallpaper_dir.iterdir()
-          if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png"}
-      )
-
-      if not wallpapers:
-          raise RuntimeError(f"No wallpapers found in {wallpaper_dir}")
-
-
-      class BackgroundHandler(BaseHTTPRequestHandler):
-          def do_GET(self):
-              wallpaper = secrets.choice(wallpapers)
-              content_type = "image/png" if wallpaper.suffix.lower() == ".png" else "image/jpeg"
-              self.send_response(200)
-              self.send_header("Content-Type", content_type)
-              self.send_header("Content-Length", str(wallpaper.stat().st_size))
-              self.send_header("Cache-Control", "no-store")
-              self.end_headers()
-              with wallpaper.open("rb") as image:
-                  shutil.copyfileobj(image, self.wfile)
-
-          def log_message(self, format, *args):
-              return
-
-
-      ThreadingHTTPServer(("127.0.0.1", ${toString backgroundPort}), BackgroundHandler).serve_forever()
-    '';
   in {
     systemd.services.${vm.service} = {
       wants = ["navidrome-backgrounds.service"];
@@ -96,8 +60,12 @@ in {
 
     systemd.services.navidrome-backgrounds = {
       description = "Serve random Navidrome login backgrounds";
+      environment = {
+        NAVIDROME_WALLPAPERS = toString wallpapers;
+        NAVIDROME_BACKGROUND_PORT = toString backgroundPort;
+      };
       serviceConfig = {
-        ExecStart = lib.getExe backgroundServer;
+        ExecStart = lib.getExe (pkgs.writers.writePython3Bin "navidrome-background-server" {flakeIgnore = ["E501"];} (builtins.readFile ./background-server.py));
         DynamicUser = true;
         Restart = "on-failure";
         RestartSec = "5s";
