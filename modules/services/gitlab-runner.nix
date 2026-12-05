@@ -181,7 +181,7 @@ in {
     tunnelInterface = "${namespace}-vpn";
     nixCacheProxyPort = 6000;
     runtimeDir = "/run/${namespace}";
-    podmanRuntimeDir = "/run/${namespace}-podman";
+
     # The runner follows the "ci" tag, so its build tree comes from whichever
     # machine it landed on rather than from the media pool it used to borrow.
     storageRoot =
@@ -200,39 +200,9 @@ in {
     runnerBuildDir = "${storageRoot}/gitlab-runner-builds";
     runnerCacheDir = "${storageRoot}/gitlab-runner-cache";
     gitlabCacheDir = "${runnerCacheDir}/gitlab";
-    podmanDataDir = "${runnerCacheDir}/podman";
-    podmanNetworkDir = "${podmanDataDir}/networks";
-    podmanTmpDir = "${podmanRuntimeDir}/tmp";
-    legacyPodmanTmpDir = "${runnerCacheDir}/podman-tmp";
-    imageProfileRoot = "${runnerCacheDir}/nix-image-profile-${builtins.substring 7 12 nixImageDigest}";
-    podmanSocket = "${podmanRuntimeDir}/podman.sock";
-    podmanRunRoot = "${podmanRuntimeDir}/storage";
-    podmanPackage = config.virtualisation.podman.package;
-    podmanStorageConfig = pkgs.writeText "${namespace}-storage.conf" ''
-      [storage]
-      driver = "overlay"
-      graphroot = "${podmanDataDir}"
-      runroot = "${podmanRunRoot}"
-    '';
-    podmanRuntimeSetup = pkgs.writeShellApplication {
-      name = "${namespace}-podman-runtime-setup";
-      runtimeInputs = [pkgs.coreutils pkgs.diffutils];
-      text = ''
-        # Podman keeps this legacy tmpdir in its persistent database. Its alive
-        # marker survives reboots even though the current runroot is under /run.
-        if [[ -f ${legacyPodmanTmpDir}/alive ]] \
-          && ! cmp --silent /proc/sys/kernel/random/boot_id ${legacyPodmanTmpDir}/alive; then
-          rm -rf ${podmanRunRoot} ${legacyPodmanTmpDir}
-        fi
 
-        install -d -m 0750 -o root -g gitlab-runner ${podmanRuntimeDir}
-        install -d -m 0700 -o root -g root \
-          ${podmanDataDir} \
-          ${podmanNetworkDir} \
-          ${podmanRunRoot} \
-          ${podmanTmpDir}
-      '';
-    };
+    imageProfileRoot = "${runnerCacheDir}/nix-image-profile-${builtins.substring 7 12 nixImageDigest}";
+    dockerPackage = config.virtualisation.docker.package;
     nixImageDigest = "sha256:a3b3e3eb3883e5af5327757c5304c0093426a0d11c58a9056df46cfefe30319e";
     nixImage = "nixos/nix@${nixImageDigest}";
     cargoTargetDir = "${runnerCacheDir}/auxq-cargo-target";
@@ -286,8 +256,8 @@ in {
           chain forward {
             type filter hook forward priority filter; policy drop;
             ct state established,related accept
-            iifname "podman*" ip daddr ${hostAddress} tcp dport ${toString nixCacheProxyPort} accept
-            iifname "podman*" oifname "podman*" accept
+            iifname { "docker0", "br-*" } ip daddr ${hostAddress} tcp dport ${toString nixCacheProxyPort} accept
+            iifname { "docker0", "br-*" } oifname { "docker0", "br-*" } accept
             oifname "${tunnelInterface}" accept
           }
         }
@@ -409,8 +379,8 @@ in {
         systemctl restart ${namespace}-vpn.service
         for _ in $(seq 1 30); do
           if ip -n ${namespace} link show ${tunnelInterface} >/dev/null 2>&1; then
-            systemctl restart ${namespace}-podman.service
-            systemctl restart ${namespace}-podman-setup.service
+            systemctl restart docker.service
+            systemctl restart ${namespace}-docker-setup.service
             systemctl restart gitlab-runner.service
             echo "University VPN, CI container runtime, and GitLab Runner are active"
             exit 0
@@ -424,31 +394,31 @@ in {
       '';
     };
 
-    podmanSetup = pkgs.writeShellApplication {
-      name = "${namespace}-podman-setup";
-      runtimeInputs = [pkgs.coreutils pkgs.nix podmanPackage];
+    dockerSetup = pkgs.writeShellApplication {
+      name = "${namespace}-docker-setup";
+      runtimeInputs = [pkgs.coreutils pkgs.nix dockerPackage];
       text = ''
-        podman=(podman --remote --url unix://${podmanSocket})
+        docker=(docker)
 
-        if ! "''${podman[@]}" image inspect ${nixImage} >/dev/null 2>&1; then
-          "''${podman[@]}" pull ${nixImage}
+        if ! "''${docker[@]}" image inspect ${nixImage} >/dev/null 2>&1; then
+          "''${docker[@]}" pull ${nixImage}
         fi
 
         # Keep the image's profile closure available when the host store is
         # mounted over the image store. Importing through the host daemon avoids
         # a second database and deduplicates paths already on the host.
-        image_profile="$("''${podman[@]}" run --rm --entrypoint /bin/sh ${nixImage} \
+        image_profile="$("''${docker[@]}" run --rm --entrypoint /bin/sh ${nixImage} \
           -c 'readlink -f /nix/var/nix/profiles/default')"
         if [ ! -e "$image_profile" ]; then
           # The quoted command runs in the image, not in this setup script.
           # shellcheck disable=SC2016
-          "''${podman[@]}" run --rm --entrypoint /bin/sh ${nixImage} \
+          "''${docker[@]}" run --rm --entrypoint /bin/sh ${nixImage} \
             -c 'nix-store --export $(nix-store --query --requisites /nix/var/nix/profiles/default)' \
             | nix-store --import >/dev/null
         fi
         nix-store --realise --add-root ${imageProfileRoot} "$image_profile" >/dev/null
 
-        "''${podman[@]}" run --rm \
+        "''${docker[@]}" run --rm \
           --entrypoint /bin/sh \
           --volume /nix/store:/nix/store:ro \
           --volume /nix/var/nix/daemon-socket:/nix/var/nix/daemon-socket \
@@ -496,7 +466,7 @@ in {
       runtimeInputs = with pkgs; [coreutils curl gawk jq];
       text = ''
         metrics_url="http://127.0.0.1:${toString runnerMetricsPort}/metrics"
-        socket="${podmanSocket}"
+        socket="/run/docker.sock"
         output="${nodeExporterTextfileDir}/gitlab-runner.prom"
         interval=2
 
@@ -552,14 +522,14 @@ in {
           awk '/^gitlab_runner_jobs[{ ]/ && $NF > 0 { found = 1 } END { print found + 0 }' <<<"$body"
         }
 
-        podman_get() {
+        docker_get() {
           curl --silent --fail --max-time 5 --unix-socket "$socket" "$@"
         }
 
         # Prints "<job id> <container id>" for a container that belongs to the active
         # job. Only the label list is read here, never container environments.
         find_job() {
-          podman_get --get \
+          docker_get --get \
             --data-urlencode 'filters={"label":["com.gitlab.gitlab-runner.managed=true"]}' \
             http://localhost/containers/json \
             | jq --raw-output '
@@ -572,7 +542,7 @@ in {
         # Prints the gitlab_runner_job_info label set for one container. Only four CI
         # variables are read from its environment; everything else is discarded.
         job_labels() {
-          podman_get "http://localhost/containers/$1/json" | jq --raw-output '
+          docker_get "http://localhost/containers/$1/json" | jq --raw-output '
             def esc: gsub("\\\\"; "\\\\") | gsub("\""; "\\\"") | gsub("\n"; "\\n");
             def ci($name):
               (.Config.Env // [] | map(select(startswith($name + "="))) | first // "")
@@ -686,7 +656,12 @@ in {
         vpnStatus
       ];
 
-      virtualisation.podman.enable = true;
+      virtualisation.docker = {
+        enable = true;
+        enableOnBoot = false;
+        # Containers must stop with the VPN-scoped daemon.
+        daemon.settings.live-restore = false;
+      };
 
       users.groups.gitlab-runner = {};
       users.users.gitlab-runner = {
@@ -697,13 +672,11 @@ in {
 
       systemd.tmpfiles.rules = [
         "d ${runtimeDir} 0700 root root -"
-        "d ${podmanRuntimeDir} 0750 root gitlab-runner -"
+
         "d ${runnerBuildDir} 0750 gitlab-runner gitlab-runner -"
         "d ${runnerCacheDir} 0750 root gitlab-runner -"
         "d ${gitlabCacheDir} 0750 gitlab-runner gitlab-runner -"
-        "d ${podmanDataDir} 0700 root root -"
-        "d ${podmanNetworkDir} 0700 root root -"
-        "d ${podmanTmpDir} 0700 root root -"
+
         "d ${cargoTargetDir} 0750 gitlab-runner gitlab-runner -"
         "d ${androidCargoTargetDir} 0750 gitlab-runner gitlab-runner -"
         "d ${cargoHomeDir} 0750 gitlab-runner gitlab-runner -"
@@ -718,7 +691,7 @@ in {
       systemd.services."${namespace}-netns" = {
         description = "Network namespace for University VPN CI traffic";
         wantedBy = ["multi-user.target"];
-        before = ["${namespace}-vpn.service" "${namespace}-podman.service" "gitlab-runner.service"];
+        before = ["${namespace}-vpn.service" "docker.service" "gitlab-runner.service"];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
@@ -750,76 +723,30 @@ in {
         };
       };
 
-      systemd.sockets."${namespace}-podman" = {
-        description = "Docker-compatible Podman API socket for GitLab CI";
-        # Socket units are ordered before basic.target. Depending on the VPN here
-        # creates sockets.target -> VPN -> basic.target -> sockets.target. Keep the
-        # socket passive; the activated Podman service enforces the VPN dependency.
-        listenStreams = [podmanSocket];
-        socketConfig = {
-          SocketMode = "0660";
-          SocketUser = "root";
-          SocketGroup = "gitlab-runner";
-          RemoveOnStop = true;
-        };
-      };
-
-      systemd.services."${namespace}-podman" = {
-        description = "Storage-backed Podman API service for GitLab CI";
+      # Authentication starts Docker explicitly; keep its socket passive at boot.
+      # VPN dependencies belong on the service to avoid a sockets.target cycle.
+      systemd.sockets.docker.wantedBy = lib.mkForce [];
+      systemd.services.docker = {
         restartIfChanged = false;
-        requires = [
-          "${namespace}-netns.service"
-          "${namespace}-vpn.service"
-          "${namespace}-podman.socket"
-        ];
-        after =
-          [
-            "${namespace}-netns.service"
-            "${namespace}-vpn.service"
-            "${namespace}-podman.socket"
-          ]
-          ++ storageMountUnits;
-        bindsTo = ["${namespace}-vpn.service"] ++ storageMountUnits;
-        unitConfig.RequiresMountsFor = [podmanDataDir];
-        path = with pkgs; [iproute2 iptables kmod];
-        environment = {
-          CONTAINERS_STORAGE_CONF = podmanStorageConfig;
-          TMPDIR = podmanTmpDir;
-        };
+        requires = ["${namespace}-netns.service" "${namespace}-vpn.service"];
+        after = ["${namespace}-netns.service" "${namespace}-vpn.service"];
+        bindsTo = ["${namespace}-vpn.service"];
         serviceConfig = {
-          Type = "exec";
-          ExecStartPre = lib.getExe podmanRuntimeSetup;
-          ExecStart = ''
-            ${podmanPackage}/bin/podman \
-              --root=${podmanDataDir} \
-              --runroot=${podmanRunRoot} \
-              --tmpdir=${podmanTmpDir} \
-              --storage-driver=overlay \
-              --network-config-dir=${podmanNetworkDir} \
-              system service --time=0
-          '';
           NetworkNamespacePath = "/run/netns/${namespace}";
           BindReadOnlyPaths = ["${runtimeDir}/resolv.conf:/etc/resolv.conf"];
-          Delegate = true;
-          KillMode = "mixed";
-          Restart = "on-failure";
-          RestartSec = "5s";
-          TimeoutStopSec = "30s";
-          TasksMax = "infinity";
-          LimitNOFILE = 1048576;
         };
       };
 
-      systemd.services."${namespace}-podman-setup" = {
+      systemd.services."${namespace}-docker-setup" = {
         description = "Prepare the host Nix store for GitLab CI containers";
         restartIfChanged = true;
-        requires = ["${namespace}-podman.service"];
-        after = ["${namespace}-podman.service"];
+        requires = ["docker.service"];
+        after = ["docker.service"];
         bindsTo = storageMountUnits;
         unitConfig.RequiresMountsFor = [runnerCacheDir "/nix/store" "/nix/var/nix/daemon-socket"];
         serviceConfig = {
           Type = "oneshot";
-          ExecStart = lib.getExe podmanSetup;
+          ExecStart = lib.getExe dockerSetup;
           RemainAfterExit = true;
           TimeoutStartSec = "15min";
         };
@@ -838,12 +765,12 @@ in {
           buildsDir = runnerBuildDir;
           registrationFlags = [
             "--cache-dir ${gitlabCacheDir}"
-            "--docker-host unix://${podmanSocket}"
+
           ];
           dockerImage = nixImage;
           dockerPullPolicy = "if-not-present";
           dockerVolumes = [
-            # The image profile is rooted in the host store by podman-setup.
+            # The image profile is rooted in the host store by docker-setup.
             # All job builds use the host daemon and its single store database.
             "/nix/store:/nix/store:ro"
             "/nix/var/nix/daemon-socket:/nix/var/nix/daemon-socket"
@@ -879,7 +806,7 @@ in {
             TMPDIR = nixTmpDir;
             # Do not override PATH here: runner variables are also injected into
             # helper containers, and each image must retain its own tool paths.
-            # Required by GitLab Runner when its Docker executor targets Podman.
+            # Give each job an isolated Docker network, including its services.
             FF_NETWORK_PER_BUILD = "1";
           };
         };
@@ -890,7 +817,7 @@ in {
         paths = [
           namespaceSetup
           vpnStart
-          podmanSetup
+          dockerSetup
           submitAuth
           vpnStatus
         ];
@@ -905,7 +832,7 @@ in {
           ExecStart = lib.getExe jobMetrics;
           NetworkNamespacePath = "/run/netns/${namespace}";
           DynamicUser = true;
-          SupplementaryGroups = ["node-exporter" "gitlab-runner"];
+          SupplementaryGroups = ["node-exporter" "docker"];
           ReadWritePaths = [nodeExporterTextfileDir];
           Restart = "always";
           RestartSec = "5s";
@@ -921,23 +848,23 @@ in {
         requires = [
           "${namespace}-netns.service"
           "${namespace}-vpn.service"
-          "${namespace}-podman.service"
-          "${namespace}-podman-setup.service"
+          "docker.service"
+          "${namespace}-docker-setup.service"
         ];
         after =
           [
             "${namespace}-netns.service"
             "${namespace}-vpn.service"
-            "${namespace}-podman.service"
-            "${namespace}-podman-setup.service"
+            "docker.service"
+            "${namespace}-docker-setup.service"
           ]
           ++ storageMountUnits;
-        bindsTo = ["${namespace}-vpn.service" "${namespace}-podman.service"] ++ storageMountUnits;
+        bindsTo = ["${namespace}-vpn.service" "docker.service"] ++ storageMountUnits;
         unitConfig.RequiresMountsFor = [runnerBuildDir runnerCacheDir];
         serviceConfig = {
           NetworkNamespacePath = "/run/netns/${namespace}";
           BindReadOnlyPaths = ["${runtimeDir}/resolv.conf:/etc/resolv.conf"];
-          # A stable account is required to access the dedicated Podman socket.
+          # Keep stable ownership of the persistent build and cache directories.
           DynamicUser = lib.mkForce false;
           User = "gitlab-runner";
           Group = "gitlab-runner";
