@@ -54,9 +54,9 @@ in {
     systemd.services.${vm.service} = {
       wants = ["navidrome-backgrounds.service"];
       after = ["navidrome-backgrounds.service"];
-      unitConfig.RequiresMountsFor = [media.library media.navidromeData];
+      unitConfig.RequiresMountsFor = [media.library];
     };
-    systemd.services.${vm.virtiofsService}.unitConfig.RequiresMountsFor = [media.library media.navidromeData];
+    systemd.services.${vm.virtiofsService}.unitConfig.RequiresMountsFor = [media.library];
 
     systemd.services.navidrome-backgrounds = {
       description = "Serve random Navidrome login backgrounds";
@@ -78,7 +78,7 @@ in {
   };
 
   fleet.microvms.radon-media.modules = [
-    ({lib, ...}: {
+    ({...}: {
       networking.firewall.allowedTCPPorts = [port];
       users.users.navidrome.extraGroups = ["media"];
       microvm = {
@@ -98,7 +98,7 @@ in {
             readOnly = true;
           }
         ];
-        volumes = lib.mkBefore [
+        volumes = [
           {
             image = "navidrome-data.img";
             mountPoint = "/var/lib/navidrome";

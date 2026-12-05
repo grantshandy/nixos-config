@@ -1,5 +1,6 @@
 # Shared media guest. Service modules contribute their own state, shares, ports
-# and applications through fleet.microvms.radon-media.modules.
+# and applications through fleet.microvms.radon-media.modules. Relative volume
+# images live under the host's microvm.stateDir/radon-media, not the media pool.
 {config, ...}: let
   media = config.fleet.media;
   vm = config.fleet.microvms.radon-media;
@@ -42,8 +43,8 @@ in {
     # directories below an unmounted media pool.
     systemd.services.${vm.service} = {
       wantedBy = [config.mediaPool.deviceUnit];
-      requires = ["install-microvm-radon-media.service"];
-      after = [config.mediaPool.mountUnit "install-microvm-radon-media.service"];
+      requires = [vm.installUnit];
+      after = [config.mediaPool.mountUnit vm.installUnit];
       bindsTo = [config.mediaPool.mountUnit];
     };
     systemd.services.${vm.virtiofsService} = {

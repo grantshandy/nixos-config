@@ -68,9 +68,6 @@ in {
       };
     };
 
-    systemd.tmpfiles.rules = [
-      "d ${media.slskdDir} 2775 slskd media - -"
-    ];
 
     age.secrets.slskd-environment.file = ../../../../secrets/slskd-environment.age;
     # Export only the decrypted slskd credential to the guest, not /run/agenix.
@@ -90,8 +87,7 @@ in {
 
     networking.firewall.allowedTCPPorts = [listenPort];
     systemd.services.${vm.service} = {
-      # Stop the former native daemon before copying its SQLite state or
-      # binding the same host ports on the first switch.
+      # Stop the former native daemon before binding the same host ports.
       conflicts = ["slskd.service"];
       after = ["slskd.service"];
       unitConfig.RequiresMountsFor = [media.downloads media.incomplete];

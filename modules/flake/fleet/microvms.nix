@@ -33,6 +33,11 @@ in {
           readOnly = true;
           default = "microvm@${name}.service";
         };
+        installUnit = mkOption {
+          type = types.str;
+          readOnly = true;
+          default = "install-microvm-${name}.service";
+        };
         virtiofsService = mkOption {
           type = types.str;
           readOnly = true;
